@@ -1,4 +1,4 @@
-// Bill Radar — v7: spending tab, Excel report, paid history.
+// Bill Radar — v11: delete from edit screen and all payments, wishlist.
 
 import 'dart:math';
 
@@ -44,6 +44,8 @@ class _HomePageState extends State<HomePage> {
   AppState? _s;
   int _tab = 0;
   String _filter = 'all';
+  String _bank = 'all';
+  bool _allView = false;
 
   @override
   void initState() {
@@ -63,6 +65,7 @@ class _HomePageState extends State<HomePage> {
     }
     if (!mounted) return;
     cycleDay = (s ?? AppState.empty()).cycleDay;
+    currency = (s ?? AppState.empty()).currency;
     setState(() => _s = s ?? AppState.empty());
     if (msg != null) _toast(msg);
     try {
@@ -193,8 +196,17 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _editBill(Bill b) async {
-    final nb = await Navigator.push<Bill>(context, MaterialPageRoute(builder: (_) => BillForm(bill: b)));
-    if (nb == null) return;
+    final res = await Navigator.push<Object>(context, MaterialPageRoute(builder: (_) => BillForm(bill: b)));
+    if (res == null) return;
+    if (res == 'delete') {
+      _change(() {
+        _s!.bills.remove(b);
+        return '${b.name} removed';
+      });
+      return;
+    }
+    if (res is! Bill) return;
+    final nb = res;
     _change(() {
       final s = _s!;
       final i = s.bills.indexOf(b);
@@ -221,13 +233,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _editSalary() async {
-    final r = await askSalary(context, _s!.salary, _s!.salaryAcc, _s!.cycleDay);
+    final r = await askSalary(context, _s!.salary, _s!.salaryAcc, _s!.cycleDay, _s!.currency);
     if (r == null) return;
     _change(() {
       _s!.salary = r2(r.$1);
       _s!.salaryAcc = r.$2;
       _s!.cycleDay = r.$3;
       cycleDay = r.$3;
+      _s!.currency = r.$4;
+      currency = r.$4;
       _s!.salaryExample = false;
       return 'Salary saved';
     });
@@ -259,7 +273,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _partPaid(Debt d) async {
-    final v = await askAmount(context, 'Part paid · ${d.name}', 'Amount paid back (€)');
+    final v = await askAmount(context, 'Part paid · ${d.name}', 'Amount paid back (${curSym()})');
     if (v == null || v <= 0) return;
     _change(() {
       d.amt = r2(d.amt - v);
@@ -443,6 +457,168 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  // ---------------- wishlist ----------------
+  Future<void> _addWish() async {
+    final w = await Navigator.push<WishItem>(context, MaterialPageRoute(builder: (_) => const WishForm()));
+    if (w == null) return;
+    _change(() {
+      _s!.wishes.add(w);
+      return '${w.name} added to wishlist';
+    });
+  }
+
+  Future<void> _editWish(WishItem w) async {
+    final nw = await Navigator.push<WishItem>(context, MaterialPageRoute(builder: (_) => WishForm(wish: w)));
+    if (nw == null) return;
+    _change(() {
+      final i = _s!.wishes.indexOf(w);
+      if (i < 0) return null;
+      _s!.wishes[i] = nw;
+      return '${nw.name} updated';
+    });
+  }
+
+  Future<void> _deleteWish(WishItem w) async {
+    if (!await askConfirm(context, 'Remove ${w.name} from the wishlist?', 'Remove')) return;
+    _change(() {
+      _s!.wishes.remove(w);
+      return '${w.name} removed';
+    });
+  }
+
+  Future<void> _boughtWish(WishItem w) async {
+    final emi = w.mode == 'emi' && (w.emiAmt ?? 0) > 0 && (w.emiMonths ?? 0) > 0;
+    final msg = emi
+        ? 'Bought ${w.name} on EMI? It becomes an EMI in Payments: ${eur(w.emiAmt!)} × ${w.emiMonths} months, first payment in one month.'
+        : 'Bought ${w.name}? ${eur(w.price)} is added to this month\'s spending and taken from your savings.';
+    if (!await askConfirm(context, msg, 'Bought ✓')) return;
+    _change(() {
+      final s = _s!;
+      s.wishes.remove(w);
+      if (emi) {
+        s.bills.add(Bill(
+          id: '${DateTime.now().microsecondsSinceEpoch}',
+          name: w.name,
+          type: 'emi',
+          amt: w.emiAmt!,
+          date: advance(todayS(), 'monthly'),
+          rep: 'monthly',
+          acc: s.salaryAcc,
+          owed: r2(w.emiAmt! * w.emiMonths!),
+          orig: r2(w.emiAmt! * w.emiMonths!),
+          note: w.note,
+        ));
+        return '${w.name} added as EMI 🎉';
+      }
+      s.spends.add(Spend(
+        id: '${DateTime.now().microsecondsSinceEpoch}s',
+        date: todayS(),
+        amt: w.price,
+        cat: 'shop',
+        acc: s.salaryAcc,
+        note: w.name,
+      ));
+      s.wishSavings = r2(max(0.0, s.wishSavings - w.price));
+      return '${w.name} bought 🎉';
+    });
+  }
+
+  Future<void> _wishSettings() async {
+    final r = await askWishSettings(context, _s!.wishSavings, _s!.wishBuffer);
+    if (r == null) return;
+    _change(() {
+      _s!.wishSavings = r.$1;
+      _s!.wishBuffer = r.$2;
+      return 'Saved';
+    });
+  }
+
+  Widget _wishTab(AppState s) {
+    final text = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    final rows = summaryRows(s);
+    final free = freeByMonth(s, rows);
+    final avgFree = free.isEmpty ? 0.0 : free.fold<double>(0.0, (t, v) => t + v) / free.length;
+    final plans = planWishes(s);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+      children: [
+        Card(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _wishSettings,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text('PLANNING · TAP TO CHANGE', style: text.labelSmall)),
+                  const Icon(Icons.edit_outlined, size: 16),
+                ]),
+                const SizedBox(height: 10),
+                Row(children: [
+                  Expanded(child: _stat(eur(s.wishSavings), 'Savings now', null)),
+                  Expanded(child: _stat(eur(s.wishBuffer), 'Safety buffer', null)),
+                  Expanded(child: _stat(eur(avgFree), 'Free / month (avg)', avgFree < 0 ? cs.error : Colors.green.shade600)),
+                ]),
+                const SizedBox(height: 8),
+                Text('Free = salary − payments − usual spending (${eur(avgSpending(s))}/month).', style: text.bodySmall),
+              ]),
+            ),
+          ),
+        ),
+        _section('🎁 Wishlist', 'Must-haves are planned first', s.wishes.fold<double>(0.0, (t, w) => t + w.price)),
+        if (plans.isEmpty) _emptyNote('Tap Add wish for things you want to buy later. The app suggests the best month.'),
+        for (final p in plans) _wishCard(p),
+        if (plans.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(
+              'Suggestions only. They use your payments for the next 12 months, your usual spending and your savings, and always keep the safety buffer.',
+              style: text.bodySmall,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _wishCard(WishPlan p) {
+    final w = p.w;
+    final text = Theme.of(context).textTheme;
+    final ok = p.index != null;
+    final color = ok ? (p.index == 0 ? Colors.green.shade600 : Colors.blue.shade400) : Theme.of(context).colorScheme.error;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 6, 4),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text(w.name, style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600))),
+            Text(eur(w.price), style: _tabular.copyWith(fontSize: 16, fontWeight: FontWeight.w600)),
+            const SizedBox(width: 8),
+          ]),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            _chip(w.prio == 'must' ? '⭐ Must have' : 'Nice to have'),
+            Text(w.mode == 'emi' ? 'EMI ${eur(w.emiAmt ?? 0)} × ${w.emiMonths}' : 'Pay at once', style: text.bodySmall),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: [
+            Icon(ok ? Icons.event_available : Icons.do_not_disturb_on_outlined, size: 18, color: color),
+            const SizedBox(width: 6),
+            Expanded(child: Text(p.text, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
+          ]),
+          Padding(padding: const EdgeInsets.only(top: 4, right: 8), child: Text(p.detail, style: text.bodySmall)),
+          if (w.note != null)
+            Padding(padding: const EdgeInsets.only(top: 4), child: Text(w.note!, style: text.bodySmall?.copyWith(fontStyle: FontStyle.italic))),
+          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            IconButton(tooltip: 'Edit', onPressed: () => _editWish(w), icon: const Icon(Icons.edit_outlined)),
+            FilledButton.tonal(onPressed: () => _boughtWish(w), child: const Text('Bought ✓')),
+            IconButton(tooltip: 'Remove', onPressed: () => _deleteWish(w), icon: const Icon(Icons.delete_outline)),
+          ]),
+        ]),
+      ),
+    );
+  }
+
   // ---------------- layout ----------------
   @override
   Widget build(BuildContext context) {
@@ -453,12 +629,13 @@ class _HomePageState extends State<HomePage> {
     final body = switch (_tab) {
       0 => _paymentsTab(s),
       1 => _spendingTab(s),
-      2 => _summaryTab(s),
+      2 => _wishTab(s),
+      3 => _summaryTab(s),
       _ => _debtsTab(s),
     };
     return Scaffold(
       appBar: AppBar(
-        title: Text(const ['Bill Radar', 'Spending', 'Summary', 'Debts'][_tab]),
+        title: Text(const ['Bill Radar', 'Spending', 'Wishlist', 'Summary', 'Debts'][_tab]),
         actions: [
           IconButton(
             tooltip: 'Reminders',
@@ -468,16 +645,17 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       body: body,
-      floatingActionButton: _tab == 2
+      floatingActionButton: _tab == 3
           ? null
           : FloatingActionButton.extended(
               onPressed: switch (_tab) {
                 0 => _addBill,
                 1 => _addSpend,
+                2 => _addWish,
                 _ => _addDebt,
               },
               icon: const Icon(Icons.add),
-              label: Text(const ['Add payment', 'Add spending', '', 'Add debt'][_tab]),
+              label: Text(const ['Add payment', 'Add spending', 'Add wish', '', 'Add debt'][_tab]),
             ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
@@ -485,6 +663,7 @@ class _HomePageState extends State<HomePage> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'Payments'),
           NavigationDestination(icon: Icon(Icons.shopping_bag_outlined), selectedIcon: Icon(Icons.shopping_bag), label: 'Spending'),
+          NavigationDestination(icon: Icon(Icons.card_giftcard_outlined), selectedIcon: Icon(Icons.card_giftcard), label: 'Wishlist'),
           NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month), label: 'Summary'),
           NavigationDestination(icon: Icon(Icons.handshake_outlined), selectedIcon: Icon(Icons.handshake), label: 'Debts'),
         ],
@@ -535,7 +714,7 @@ class _HomePageState extends State<HomePage> {
       );
 
   Widget _paymentsTab(AppState s) {
-    bool keep(Bill b) => _filter == 'all' || b.type == _filter;
+    bool keep(Bill b) => (_filter == 'all' || b.type == _filter) && (_bank == 'all' || b.acc == _bank);
     final cur = currentPeriod();
     final nxt = nextPeriod();
     const filters = {'all': 'All', 'sub': 'Subscriptions', 'emi': 'EMIs', 'chit': 'Chitti', 'ins': 'Insurance', 'bill': 'Bills'};
@@ -545,7 +724,11 @@ class _HomePageState extends State<HomePage> {
     final comingTotal = occurrencesIn(s, '0000-01-01', cur.$2).where((o) => keep(o.bill)).fold(0.0, (double t, o) => t + o.amt);
 
     // paid this month
-    final paid = s.paid.where((e) => e.on.compareTo(cur.$1) >= 0 && (_filter == 'all' || e.type == _filter)).toList().reversed.toList();
+    final paid = s.paid
+        .where((e) => e.on.compareTo(cur.$1) >= 0 && (_filter == 'all' || e.type == _filter) && (_bank == 'all' || e.acc == _bank))
+        .toList()
+        .reversed
+        .toList();
     final saves = <(Bill, SaveLogEntry)>[
       for (final b in s.bills)
         if (keep(b))
@@ -554,6 +737,12 @@ class _HomePageState extends State<HomePage> {
     ];
     final paidTotal = paid.fold<double>(0.0, (t, e) => t + e.amt) + saves.fold<double>(0.0, (t, x) => t + x.$2.a);
     final spent = spentIn(s, cur);
+
+    // the top card always counts everything, whatever filter is selected
+    final allComing = occurrencesIn(s, '0000-01-01', cur.$2).fold<double>(0.0, (t, o) => t + o.amt);
+    final allPaid = s.paid.where((e) => e.on.compareTo(cur.$1) >= 0).fold<double>(0.0, (t, e) => t + e.amt) +
+        s.bills.fold<double>(
+            0.0, (t, b) => t + b.saveLog.where((e) => e.k == 'save' && (e.on ?? e.d).compareTo(cur.$1) >= 0).fold<double>(0.0, (u, e) => u + e.a));
 
     // next month: everything due in it (quarterly ones only when they fall in it)
     final next = occurrencesIn(s, nxt.$1, nxt.$2).where((o) => keep(o.bill)).toList();
@@ -565,13 +754,39 @@ class _HomePageState extends State<HomePage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
       children: [
-        _monthCard(s, cur, paidTotal, comingTotal, spent),
+        _monthCard(s, cur, allPaid, allComing, spent),
         for (final f in s.freed) _freedCard(f),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('This month'), icon: Icon(Icons.event_note_outlined)),
+            ButtonSegment(value: true, label: Text('All payments'), icon: Icon(Icons.list_alt)),
+          ],
+          selected: {_allView},
+          onSelectionChanged: (v) => setState(() => _allView = v.first),
+        ),
+        const SizedBox(height: 10),
+        Wrap(spacing: 6, runSpacing: 4, children: [
+          for (final k in ['all', 'cb', 'n26', if (s.bills.any((b) => b.acc == 'cash')) 'cash'])
+            ChoiceChip(
+              avatar: Icon(k == 'all' ? Icons.account_balance_outlined : Icons.account_balance, size: 16),
+              label: Text(k == 'all' ? 'All banks' : accName[k]!),
+              visualDensity: VisualDensity.compact,
+              selected: _bank == k,
+              onSelected: (_) => setState(() => _bank = k),
+            ),
+        ]),
+        const SizedBox(height: 4),
         Wrap(spacing: 6, runSpacing: 4, children: [
           for (final f in filters.entries)
-            ChoiceChip(label: Text(f.value), selected: _filter == f.key, onSelected: (_) => setState(() => _filter = f.key)),
+            ChoiceChip(
+              label: Text(f.value),
+              visualDensity: VisualDensity.compact,
+              selected: _filter == f.key,
+              onSelected: (_) => setState(() => _filter = f.key),
+            ),
         ]),
+        if (_allView) ..._allPayments(s, keep) else ...[
 
         _section('⏳ Coming this month', 'Still to pay until ${fmtDate(cur.$2)}', comingTotal),
         if (coming.isEmpty) _emptyNote('Nothing left to pay this month 🎉'),
@@ -602,7 +817,164 @@ class _HomePageState extends State<HomePage> {
               )),
           if (_showLater) for (final b in later) _billCard(b),
         ],
+        ],
       ],
+    );
+  }
+
+  // ---------------- All payments view ----------------
+  List<Widget> _allPayments(AppState s, bool Function(Bill) keep) {
+    final text = Theme.of(context).textTheme;
+    final out = <Widget>[];
+    final groups = [('emi', 'EMIs & loans'), ('chit', 'Chitti'), ('ins', 'Insurance'), ('sub', 'Subscriptions'), ('bill', 'Bills & rent')];
+    var any = false;
+    for (final g in groups) {
+      final list = s.bills.where((b) => b.type == g.$1 && keep(b)).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      if (list.isEmpty) continue;
+      any = true;
+      final perMo = list.fold<double>(0.0, (t, b) => t + b.amt * (perMonth[b.rep] ?? 0.0));
+      out.add(_section(g.$2, '${list.length} · about ${eur(perMo)} per month', perMo));
+      out.add(Card(
+        child: Column(children: [
+          for (final b in list)
+            ListTile(
+              onTap: () => _details(b),
+              title: Text(b.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text(
+                '${repLabel[b.rep]} · next ${fmtDate(b.date)} · ${accName[b.acc] ?? b.acc}'
+                '${isLoan(b) ? ' · ${paysLeft(b)} left' : ''}${isChit(b) ? ' · ${b.monthsLeft} months left' : ''}',
+                style: text.bodySmall,
+              ),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                Text(eur(nextAmt(b)), style: _tabular.copyWith(fontWeight: FontWeight.w600)),
+                IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit_outlined, size: 20), onPressed: () => _editBill(b)),
+                IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline, size: 20), onPressed: () => _deleteBill(b)),
+              ]),
+            ),
+        ]),
+      ));
+    }
+    if (!any) out.add(_emptyNote('No payments match this filter.'));
+    return out;
+  }
+
+  // ---------------- Details sheet ----------------
+  Widget _kv(String k, String v, {Color? color}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          SizedBox(width: 130, child: Text(k, style: Theme.of(context).textTheme.bodySmall)),
+          Expanded(child: Text(v, style: TextStyle(color: color, fontWeight: FontWeight.w500))),
+        ]),
+      );
+
+  void _detailsById(String id) {
+    final m = _s!.bills.where((x) => x.id == id).toList();
+    if (m.isEmpty) {
+      _toast('This payment is finished or was deleted');
+      return;
+    }
+    _details(m.first);
+  }
+
+  void _details(Bill b) {
+    final s = _s!;
+    final green = Colors.green.shade600;
+    final rows = <Widget>[];
+    final (kind, label) = status(daysUntil(b.date));
+    rows.add(_kv('Amount', eur(nextAmt(b))));
+    rows.add(_kv('Type', typeLabel[b.type] ?? b.type));
+    rows.add(_kv('Repeats', repLabel[b.rep] ?? b.rep));
+    rows.add(_kv('Next due', '${fmtDate(b.date)} · $label', color: _kindColor(kind)));
+    rows.add(_kv('Bank', accName[b.acc] ?? b.acc));
+    if (isLoan(b)) {
+      final n = paysLeft(b);
+      final rem = r2(b.owed! - b.amt * (n - 1));
+      final end = emiEnd(b);
+      rows.add(const Divider());
+      rows.add(_kv('Balance left', eur(b.owed!)));
+      rows.add(_kv('Payments left', n == 1 ? '1 (${eur(b.owed!)})' : (rem < b.amt - 0.005 ? '$n (${n - 1} × ${eur(b.amt)} + ${eur(rem)})' : '$n × ${eur(b.amt)}')));
+      rows.add(_kv('Last payment', fmtDate(end)));
+      if (b.orig != null) rows.add(_kv('Original loan', '${eur(b.orig!)} · ${((1 - b.owed! / b.orig!) * 100).clamp(0, 100).round()}% paid'));
+      if (b.endDate != null) rows.add(_kv('End date (bank)', fmtDate(b.endDate!)));
+      rows.add(_kv('Money free from', '${monYr(nextFirst(end))} · +${eur(b.amt)}/month', color: green));
+    }
+    if (isChit(b)) {
+      final end = chitEnd(b);
+      rows.add(const Divider());
+      rows.add(_kv('Months left', '${b.monthsLeft}'));
+      rows.add(_kv('Last payment', fmtDate(end)));
+      rows.add(_kv('Still to pay', eur(b.amt * b.monthsLeft!)));
+      rows.add(_kv('Money free from', '${monYr(nextFirst(end))} · +${eur(b.amt)}/month', color: green));
+    }
+    final p = savePlan(b);
+    if (p != null) {
+      rows.add(const Divider());
+      rows.add(_kv('Saving in', placeOf(b)));
+      rows.add(_kv('Saved so far', '${eur(p.saved)} of ${eur(b.amt)}'));
+      if (p.remain > 0.005) rows.add(_kv('Next saving', '${eur(p.amt)} on ${fmtDate(p.next)}'));
+    }
+    if (b.note != null) {
+      rows.add(const Divider());
+      rows.add(_kv('Description', b.note!));
+    }
+    final hist = s.paid.where((e) => e.billId == b.id).toList().reversed.take(12).toList();
+    if (hist.isNotEmpty) {
+      rows.add(const Divider());
+      rows.add(Padding(padding: const EdgeInsets.only(top: 4, bottom: 2), child: Text('Paid history', style: Theme.of(context).textTheme.titleSmall)));
+      for (final e in hist) {
+        rows.add(_kv(fmtDate(e.on), '${eur(e.amt)} · due ${fmtDate(e.due)}', color: green));
+      }
+    }
+    final last = (isLoan(b) && b.owed! <= b.amt + 0.005) || (isChit(b) && b.monthsLeft == 1);
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            children: [
+              Row(children: [
+                Expanded(child: Text(b.name, style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700))),
+                Text(eur(nextAmt(b)), style: _tabular.copyWith(fontSize: 20, fontWeight: FontWeight.w700)),
+              ]),
+              const SizedBox(height: 8),
+              ...rows,
+              const SizedBox(height: 16),
+              Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.end, children: [
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Delete'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _deleteBill(b);
+                  },
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Edit'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _editBill(b);
+                  },
+                ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.check),
+                  label: Text(b.rep == 'none' || last ? 'Paid' : 'Paid → next'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _change(() => payAndLog(_s!, b));
+                  },
+                ),
+              ]),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -616,6 +988,7 @@ class _HomePageState extends State<HomePage> {
     return Card(
       color: Theme.of(context).colorScheme.surfaceContainerLow,
       child: ListTile(
+        onTap: () => _detailsById(e.billId),
         leading: Icon(Icons.check_circle, color: Colors.green.shade600),
         title: Text(e.name, style: const TextStyle(decoration: TextDecoration.lineThrough)),
         subtitle: Text('Due ${fmtDate(e.due)} · paid ${fmtDate(e.on)} · ${accName[e.acc] ?? e.acc}', style: text.bodySmall),
@@ -654,7 +1027,11 @@ class _HomePageState extends State<HomePage> {
       ),
       title: Text(o.saving ? 'Save for ${b.name}' : b.name),
       subtitle: Text('$extra · ${accName[b.acc] ?? b.acc}'),
-      trailing: Text(eur(o.amt), style: _tabular.copyWith(fontWeight: FontWeight.w600)),
+      onTap: () => _details(b),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        Text(eur(o.amt), style: _tabular.copyWith(fontWeight: FontWeight.w600)),
+        IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit_outlined, size: 20), onPressed: () => _editBill(b)),
+      ]),
     );
   }
 
@@ -856,11 +1233,13 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
             for (final w in details) Padding(padding: const EdgeInsets.only(top: 6, right: 8), child: w),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (b.saveLog.isNotEmpty) TextButton(onPressed: () => _history(b), child: const Text('History')),
-                TextButton(onPressed: () => _editBill(b), child: const Text('Edit')),
+                IconButton(tooltip: 'Details', onPressed: () => _details(b), icon: const Icon(Icons.info_outline)),
+                IconButton(tooltip: 'Edit', onPressed: () => _editBill(b), icon: const Icon(Icons.edit_outlined)),
                 FilledButton.tonal(
                   onPressed: () => _change(() => payAndLog(_s!, b)),
                   child: Text(b.rep == 'none' || last ? 'Paid' : 'Paid → next'),

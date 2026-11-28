@@ -245,33 +245,91 @@ class Spend {
   Map<String, dynamic> toJson() => _clean({'id': id, 'date': date, 'amt': amt, 'cat': cat, 'acc': acc, 'note': note});
 }
 
+/// Something you want to buy later.
+class WishItem {
+  String id;
+  String name;
+  double price;
+  String prio; // must | nice
+  String mode; // once | emi
+  double? emiAmt;
+  int? emiMonths;
+  String? note;
+  String added;
+
+  WishItem({
+    required this.id,
+    required this.name,
+    required this.price,
+    this.prio = 'nice',
+    this.mode = 'once',
+    this.emiAmt,
+    this.emiMonths,
+    this.note,
+    required this.added,
+  });
+
+  factory WishItem.fromJson(Map<String, dynamic> j) => WishItem(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        price: _d(j['price']),
+        prio: (j['prio'] ?? 'nice').toString(),
+        mode: (j['mode'] ?? 'once').toString(),
+        emiAmt: _dn(j['emiAmt']),
+        emiMonths: _in(j['emiMonths']),
+        note: _sn(j['note']),
+        added: (j['added'] ?? '2026-01-01').toString(),
+      );
+
+  Map<String, dynamic> toJson() => _clean({
+        'id': id,
+        'name': name,
+        'price': price,
+        'prio': prio,
+        'mode': mode,
+        'emiAmt': emiAmt,
+        'emiMonths': emiMonths,
+        'note': note,
+        'added': added,
+      });
+}
+
 /// Everything the app stores.
 class AppState {
   double salary;
   String salaryAcc;
   bool salaryExample;
   int cycleDay; // the day your month starts (rent + salary), e.g. 30
+  String currency; // EUR or INR
   List<Bill> bills;
   List<Debt> debts;
   List<Freed> freed;
   List<PaidEntry> paid;
   List<Spend> spends;
+  List<WishItem> wishes;
+  double wishSavings; // savings you have now
+  double wishBuffer; // money never planned for the wishlist
 
   AppState({
     this.salary = 0,
     this.salaryAcc = 'cb',
     this.salaryExample = false,
     this.cycleDay = 30,
+    this.currency = 'EUR',
     List<Bill>? bills,
     List<Debt>? debts,
     List<Freed>? freed,
     List<PaidEntry>? paid,
     List<Spend>? spends,
+    List<WishItem>? wishes,
+    this.wishSavings = 0,
+    this.wishBuffer = 200,
   })  : bills = bills ?? [],
         debts = debts ?? [],
         freed = freed ?? [],
         paid = paid ?? [],
-        spends = spends ?? [];
+        spends = spends ?? [],
+        wishes = wishes ?? [];
 
   factory AppState.empty() => AppState();
 
@@ -283,11 +341,15 @@ class AppState {
         salaryAcc: (j['salaryAcc'] ?? 'cb').toString(),
         salaryExample: j['salaryExample'] == true,
         cycleDay: _in(j['cycleDay']) ?? 30,
+        currency: (j['currency'] ?? 'EUR').toString(),
         bills: _list(j['bills'], Bill.fromJson),
         debts: _list(j['debts'], Debt.fromJson),
         freed: _list(j['freed'], Freed.fromJson),
         paid: _list(j['paid'], PaidEntry.fromJson),
         spends: _list(j['spends'], Spend.fromJson),
+        wishes: _list(j['wishes'], WishItem.fromJson),
+        wishSavings: _d(j['wishSavings']),
+        wishBuffer: _dn(j['wishBuffer']) ?? 200,
       );
 
   Map<String, dynamic> toJson() => {
@@ -295,10 +357,14 @@ class AppState {
         'salaryAcc': salaryAcc,
         'salaryExample': salaryExample,
         'cycleDay': cycleDay,
+        'currency': currency,
         'bills': bills.map((b) => b.toJson()).toList(),
         'debts': debts.map((d) => d.toJson()).toList(),
         'freed': freed.map((f) => f.toJson()).toList(),
         'paid': paid.map((p) => p.toJson()).toList(),
         'spends': spends.map((x) => x.toJson()).toList(),
+        'wishes': wishes.map((w) => w.toJson()).toList(),
+        'wishSavings': wishSavings,
+        'wishBuffer': wishBuffer,
       };
 }

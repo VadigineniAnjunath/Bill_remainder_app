@@ -9,8 +9,13 @@ import 'package:intl/intl.dart';
 import 'models.dart';
 
 // ---------- formatting ----------
-final _eur = NumberFormat.currency(locale: 'de_DE', symbol: '€');
-String eur(double n) => _eur.format(n);
+/// App currency, set from the saved data: 'EUR' (1.234,56 €) or 'INR' (₹1,23,456.00).
+String currency = 'EUR';
+const currencies = {'EUR': 'Euro (€)', 'INR': 'Indian rupee (₹)'};
+NumberFormat _fmtEur = NumberFormat.currency(locale: 'de_DE', symbol: '€');
+NumberFormat _fmtInr = NumberFormat.currency(locale: 'en_IN', symbol: '₹');
+String eur(double n) => (currency == 'INR' ? _fmtInr : _fmtEur).format(n);
+String curSym() => currency == 'INR' ? '₹' : '€';
 String fmtDate(String s) => DateFormat('dd.MM.yyyy').format(parseD(s));
 String monYr(String s) => DateFormat('MMM yyyy').format(parseD(s));
 
@@ -566,4 +571,130 @@ String skipSaving(Bill b, SavePlan p) {
   b.saveNext = nextFirst(p.next);
   final np = savePlan(b)!;
   return 'Skipped · next saving ${eur(np.amt)} on ${fmtDate(np.next)}';
+}
+
+// ---------- wishlist: best month to buy ----------
+/// Usual spending per month: average of up to 3 earlier months, else this month so far.
+double avgSpending(AppState s) {
+  final cur = currentPeriod();
+  final past = <String, double>{};
+  for (final x in s.spends) {
+    if (x.date.compareTo(cur.$1) < 0) {
+      final k = periodKey(x.date);
+      past[k] = (past[k] ?? 0) + x.amt;
+    }
+  }
+  if (past.isNotEmpty) {
+    final keys = past.keys.toList()..sort((a, b) => b.compareTo(a));
+    final last = keys.take(3).toList();
+    return r2(last.fold<double>(0.0, (t, k) => t + past[k]!) / last.length);
+  }
+  return spentIn(s, cur);
+}
+
+/// Free money in each of the next 12 months: salary − payments − usual spending.
+List<double> freeByMonth(AppState s, List<MonthRow> rows) {
+  final usual = avgSpending(s);
+  final spentNow = spentIn(s, currentPeriod());
+  return [
+    for (var i = 0; i < rows.length; i++) r2(s.salary - rows[i].out - (i == 0 ? max(usual, spentNow) : usual)),
+  ];
+}
+
+class WishPlan {
+  final WishItem w;
+  final int? index; // month index in the 12-month rows, null = not within 12 months
+  final String text; // the suggestion
+  final String detail; // why
+  const WishPlan(this.w, this.index, this.text, this.detail);
+}
+
+/// Plans the wishlist in priority order; each planned item uses up money for the next ones.
+List<WishPlan> planWishes(AppState s) {
+  final rows = summaryRows(s);
+  final free = freeByMonth(s, rows);
+  final n = free.length;
+  final deduct = List<double>.filled(n, 0);
+  double potAt(int i) {
+    var p = s.wishSavings;
+    for (var k = 0; k <= i; k++) {
+      p += free[k] - deduct[k];
+    }
+    return p;
+  }
+
+  double minPotFrom(int i) {
+    var m = double.infinity;
+    for (var k = i; k < n; k++) {
+      m = min(m, potAt(k));
+    }
+    return m;
+  }
+
+  String mon(int i) => DateFormat('MMMM yyyy').format(DateTime.parse('${rows[i].month}-01'));
+  String freed(int i) => rows[i].ends.isEmpty ? '' : ' (${rows[i].ends.first})';
+
+  final order = [...s.wishes]..sort((a, b) {
+      final p = (a.prio == 'must' ? 0 : 1).compareTo(b.prio == 'must' ? 0 : 1);
+      return p != 0 ? p : a.added.compareTo(b.added);
+    });
+  final out = <WishPlan>[];
+  for (final w in order) {
+    if (s.salary <= 0) {
+      out.add(WishPlan(w, null, 'Add your salary first', 'Tap the top card on Payments to enter it.'));
+      continue;
+    }
+    if (w.mode == 'emi' && (w.emiAmt ?? 0) > 0 && (w.emiMonths ?? 0) > 0) {
+      final emi = w.emiAmt!;
+      final len = w.emiMonths!;
+      int? found;
+      for (var i = 0; i < n && found == null; i++) {
+        var ok = true;
+        for (var k = i; k < n && k < i + len; k++) {
+          deduct[k] += emi;
+        }
+        if (minPotFrom(i) < s.wishBuffer) ok = false;
+        for (var k = i; k < n && k < i + len; k++) {
+          if (free[k] - deduct[k] < 0) ok = false;
+        }
+        if (!ok) {
+          for (var k = i; k < n && k < i + len; k++) {
+            deduct[k] -= emi;
+          }
+        } else {
+          found = i;
+        }
+      }
+      if (found != null) {
+        final left = r2(free[found] - deduct[found]);
+        out.add(WishPlan(w, found, found == 0 ? 'You can start the EMI now' : 'Best start: ${mon(found)}',
+            '${eur(emi)} × $len months. Free money that month after this EMI: ${eur(left)}${freed(found)}.'));
+      } else {
+        final best = free.reduce(max) - deduct.reduce(min);
+        out.add(WishPlan(w, null, 'Not within 12 months',
+            'The EMI is ${eur(emi)}/month, but at most about ${eur(max(0.0, best))} is free in a month. Cut costs by ${eur(max(0.0, emi - best))}/month or choose a longer EMI.'));
+      }
+      continue;
+    }
+    int? found;
+    for (var i = 0; i < n && found == null; i++) {
+      deduct[i] += w.price;
+      if (minPotFrom(i) >= s.wishBuffer) {
+        found = i;
+      } else {
+        deduct[i] -= w.price;
+      }
+    }
+    if (found != null) {
+      final saved = potAt(found) + w.price;
+      out.add(WishPlan(w, found, found == 0 ? 'You can buy it this month' : 'Best month: ${mon(found)}',
+          'You will have about ${eur(saved)} saved then; after buying, ${eur(saved - w.price)} stays (buffer ${eur(s.wishBuffer)})${freed(found)}.'));
+    } else {
+      final end = potAt(n - 1);
+      final need = (w.price + s.wishBuffer - end) / n;
+      out.add(WishPlan(w, null, 'Not within 12 months',
+          'In 12 months you would have about ${eur(max(0.0, end))} saved. You need about ${eur(max(0.0, need))} more per month, or a cheaper option / EMI.'));
+    }
+  }
+  return out;
 }

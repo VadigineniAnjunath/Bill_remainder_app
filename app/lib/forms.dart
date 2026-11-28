@@ -183,7 +183,19 @@ class _BillFormState extends State<BillForm> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.bill == null ? 'Add payment' : 'Edit payment'),
-        actions: [TextButton(onPressed: _save, child: const Text('Save'))],
+        actions: [
+          if (widget.bill != null)
+            IconButton(
+              tooltip: 'Delete',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () async {
+                if (await askConfirm(context, 'Delete ${widget.bill!.name}?', 'Delete') && context.mounted) {
+                  Navigator.pop(context, 'delete');
+                }
+              },
+            ),
+          TextButton(onPressed: _save, child: const Text('Save')),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -192,7 +204,7 @@ class _BillFormState extends State<BillForm> {
           gap,
           dropField('Type', _type, const {'sub': 'Subscription', 'emi': 'EMI / Loan', 'chit': 'Chitti', 'ins': 'Insurance', 'bill': 'Bill / Rent'}, _setType),
           gap,
-          textField(_amt, _isEmi ? 'Monthly payment (€)' : 'Amount (€)', number: true),
+          textField(_amt, _isEmi ? 'Monthly payment (${curSym()})' : 'Amount (${curSym()})', number: true),
           gap,
           dateField(context, 'Next due date', _date, (v) => setState(() => _date = v ?? _date)),
           gap,
@@ -201,11 +213,11 @@ class _BillFormState extends State<BillForm> {
           dropField('Repeats', _rep, reps, (v) => setState(() => _rep = v)),
           if (_isEmi) ...[
             gap,
-            textField(_owed, 'Amount still owed (€)', number: true, hint: 'e.g. 340'),
+            textField(_owed, 'Amount still owed (${curSym()})', number: true, hint: 'e.g. 340'),
             gap,
             dateField(context, 'End date (optional)', _end, (v) => setState(() => _end = v), clearable: true),
             gap,
-            textField(_orig, 'Original loan (€, optional)', number: true),
+            textField(_orig, 'Original loan (${curSym()}, optional)', number: true),
           ],
           if (_isChit) ...[
             gap,
@@ -301,7 +313,7 @@ class _DebtFormState extends State<DebtForm> {
           gap,
           dropField('Direction', _dir, const {'owe': 'I owe them', 'owed': 'They owe me'}, (v) => setState(() => _dir = v)),
           gap,
-          textField(_amt, widget.debt == null ? 'Amount (€)' : 'Amount left (€)', number: true),
+          textField(_amt, widget.debt == null ? 'Amount (${curSym()})' : 'Amount left (${curSym()})', number: true),
           gap,
           dateField(context, 'Pay back by (optional)', _due, (v) => setState(() => _due = v), clearable: true),
           gap,
@@ -337,11 +349,12 @@ Future<double?> askAmount(BuildContext context, String title, String label) {
   );
 }
 
-Future<(double, String, int)?> askSalary(BuildContext context, double salary, String acc, int day) {
+Future<(double, String, int, String)?> askSalary(BuildContext context, double salary, String acc, int day, String cur) {
   final c = TextEditingController(text: salary > 0 ? numText(salary) : '');
   final dc = TextEditingController(text: '$day');
   var a = acc;
-  return showDialog<(double, String, int)>(
+  var c2 = cur;
+  return showDialog<(double, String, int, String)>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) => AlertDialog(
@@ -353,7 +366,7 @@ Future<(double, String, int)?> askSalary(BuildContext context, double salary, St
               controller: c,
               autofocus: true,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Monthly net salary (€)'),
+              decoration: InputDecoration(labelText: 'Monthly net salary (${curSym()})'),
             ),
             const SizedBox(height: 12),
             dropField('Salary goes to', a, const {'cb': 'Commerzbank', 'n26': 'N26'}, (v) => setD(() => a = v)),
@@ -366,6 +379,8 @@ Future<(double, String, int)?> askSalary(BuildContext context, double salary, St
                 helperText: 'Rent / salary day, e.g. 30 → month runs 30th to 29th',
               ),
             ),
+            const SizedBox(height: 12),
+            dropField('Currency', c2, currencies, (v) => setD(() => c2 = v)),
           ],
         ),
         actions: [
@@ -375,7 +390,7 @@ Future<(double, String, int)?> askSalary(BuildContext context, double salary, St
               final v = parseNum(c.text);
               final d = int.tryParse(dc.text.trim());
               if (v == null || v < 0 || d == null || d < 1 || d > 31) return;
-              Navigator.pop(ctx, (v, a, d));
+              Navigator.pop(ctx, (v, a, d, c2));
             },
             child: const Text('Save'),
           ),
@@ -468,7 +483,7 @@ class _SpendFormState extends State<SpendForm> {
             autofocus: widget.spend == null,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             style: Theme.of(context).textTheme.headlineSmall,
-            decoration: const InputDecoration(labelText: 'Amount (€)', border: OutlineInputBorder()),
+            decoration: InputDecoration(labelText: 'Amount (${curSym()})', border: const OutlineInputBorder()),
           ),
           gap,
           Wrap(spacing: 8, runSpacing: 8, children: [
@@ -487,4 +502,143 @@ class _SpendFormState extends State<SpendForm> {
       ),
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Add / edit a wishlist item
+// ---------------------------------------------------------------------------
+class WishForm extends StatefulWidget {
+  const WishForm({super.key, this.wish});
+  final WishItem? wish;
+
+  @override
+  State<WishForm> createState() => _WishFormState();
+}
+
+class _WishFormState extends State<WishForm> {
+  final _name = TextEditingController();
+  final _price = TextEditingController();
+  final _emiAmt = TextEditingController();
+  final _emiMonths = TextEditingController();
+  final _note = TextEditingController();
+  String _prio = 'nice';
+  String _mode = 'once';
+
+  @override
+  void initState() {
+    super.initState();
+    final w = widget.wish;
+    if (w != null) {
+      _name.text = w.name;
+      _price.text = numText(w.price);
+      _prio = w.prio;
+      _mode = w.mode;
+      _emiAmt.text = numText(w.emiAmt);
+      _emiMonths.text = w.emiMonths?.toString() ?? '';
+      _note.text = w.note ?? '';
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_name, _price, _emiAmt, _emiMonths, _note]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _save() {
+    final name = _name.text.trim();
+    final price = parseNum(_price.text);
+    if (name.isEmpty) return showError(context, 'Enter what you want to buy');
+    if (price == null || price <= 0) return showError(context, 'Enter the price');
+    final w = WishItem(
+      id: widget.wish?.id ?? '${DateTime.now().microsecondsSinceEpoch}w',
+      name: name,
+      price: r2(price),
+      prio: _prio,
+      mode: _mode,
+      added: widget.wish?.added ?? todayS(),
+    );
+    if (_mode == 'emi') {
+      final m = int.tryParse(_emiMonths.text.trim());
+      if (m == null || m < 1) return showError(context, 'Enter the number of EMI months');
+      final a = parseNum(_emiAmt.text);
+      w.emiMonths = m;
+      w.emiAmt = r2(a != null && a > 0 ? a : price / m);
+    }
+    final note = _note.text.trim();
+    if (note.isNotEmpty) w.note = note;
+    Navigator.pop(context, w);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const gap = SizedBox(height: 14);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.wish == null ? 'Add to wishlist' : 'Edit wish'),
+        actions: [TextButton(onPressed: _save, child: const Text('Save'))],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          textField(_name, 'What do you want to buy?', hint: 'e.g. Laptop, Bike, Flight to India'),
+          gap,
+          textField(_price, 'Price (${curSym()})', number: true),
+          gap,
+          dropField('Priority', _prio, const {'must': 'Must have', 'nice': 'Nice to have'}, (v) => setState(() => _prio = v)),
+          gap,
+          dropField('How will you pay?', _mode, const {'once': 'Pay at once', 'emi': 'EMI (monthly)'}, (v) => setState(() => _mode = v)),
+          if (_mode == 'emi') ...[
+            gap,
+            textField(_emiMonths, 'Number of months', number: true, hint: 'e.g. 6'),
+            gap,
+            textField(_emiAmt, 'Monthly EMI (${curSym()}, optional)', number: true, hint: 'Empty = price ÷ months'),
+          ],
+          gap,
+          textField(_note, 'Note or link (optional)'),
+          const SizedBox(height: 20),
+          FilledButton(onPressed: _save, child: Text(widget.wish == null ? 'Add to wishlist' : 'Save changes')),
+        ],
+      ),
+    );
+  }
+}
+
+/// Savings you have now + safety buffer.
+Future<(double, double)?> askWishSettings(BuildContext context, double savings, double buffer) {
+  final sc = TextEditingController(text: savings > 0 ? numText(savings) : '');
+  final bc = TextEditingController(text: numText(buffer));
+  return showDialog<(double, double)>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Wishlist planning'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(
+          controller: sc,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(labelText: 'Savings I have now (${curSym()})', helperText: 'Money you can use for the wishlist'),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: bc,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(labelText: 'Safety buffer (${curSym()})', helperText: 'Never planned for buying, kept for surprises'),
+        ),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            final sv = parseNum(sc.text.isEmpty ? '0' : sc.text);
+            final bf = parseNum(bc.text.isEmpty ? '0' : bc.text);
+            if (sv == null || bf == null || sv < 0 || bf < 0) return;
+            Navigator.pop(ctx, (r2(sv), r2(bf)));
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
 }

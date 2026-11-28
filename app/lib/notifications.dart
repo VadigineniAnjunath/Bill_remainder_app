@@ -83,6 +83,7 @@ class Notifier {
   static Future<int> reschedule(AppState s) async {
     await init();
     cycleDay = s.cycleDay;
+    currency = s.currency;
     await _plugin.cancelAll();
     if (!enabled) return 0;
     final list = plan(s);
