@@ -294,6 +294,120 @@ class WishItem {
       });
 }
 
+/// One recorded chitti payment. [count] > 1 is a summary of earlier months.
+class ChitPay {
+  String id;
+  String date;
+  double total; // paid to the organizer for this entry
+  double mine; // your part
+  double partner; // partner's part (0 when not shared)
+  int count; // number of months this entry covers
+  String? note;
+
+  ChitPay({
+    required this.id,
+    required this.date,
+    required this.total,
+    required this.mine,
+    this.partner = 0,
+    this.count = 1,
+    this.note,
+  });
+
+  factory ChitPay.fromJson(Map<String, dynamic> j) => ChitPay(
+        id: (j['id'] ?? '').toString(),
+        date: j['date'].toString(),
+        total: _d(j['total']),
+        mine: _d(j['mine']),
+        partner: _d(j['partner']),
+        count: _in(j['count']) ?? 1,
+        note: _sn(j['note']),
+      );
+
+  Map<String, dynamic> toJson() => _clean({
+        'id': id,
+        'date': date,
+        'total': total,
+        'mine': mine,
+        'partner': partner,
+        'count': count == 1 ? null : count,
+        'note': note,
+      });
+}
+
+/// A chitti (chit fund) you are in, with its own payment log.
+class Chit {
+  String id;
+  String name;
+  String? organizer;
+  String kind; // fixed | auction
+  double value; // chit value (the full pot)
+  int months; // duration
+  double monthly; // usual monthly installment
+  String start; // first month
+  bool shared;
+  String? partner;
+  double myShare; // your share in %, e.g. 50
+  List<ChitPay> pays;
+  String? liftedOn; // when you received the chit
+  double? received; // amount received
+  String? note;
+
+  Chit({
+    required this.id,
+    required this.name,
+    this.organizer,
+    this.kind = 'fixed',
+    required this.value,
+    required this.months,
+    required this.monthly,
+    required this.start,
+    this.shared = false,
+    this.partner,
+    this.myShare = 100,
+    List<ChitPay>? pays,
+    this.liftedOn,
+    this.received,
+    this.note,
+  }) : pays = pays ?? [];
+
+  factory Chit.fromJson(Map<String, dynamic> j) => Chit(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        organizer: _sn(j['organizer']),
+        kind: (j['kind'] ?? 'fixed').toString(),
+        value: _d(j['value']),
+        months: _in(j['months']) ?? 1,
+        monthly: _d(j['monthly']),
+        start: j['start'].toString(),
+        shared: j['shared'] == true,
+        partner: _sn(j['partner']),
+        myShare: _dn(j['myShare']) ?? 100,
+        pays: ((j['pays'] as List?) ?? []).map((e) => ChitPay.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+        liftedOn: _sn(j['liftedOn']),
+        received: _dn(j['received']),
+        note: _sn(j['note']),
+      );
+
+  Map<String, dynamic> toJson() => _clean({
+        'id': id,
+        'name': name,
+        'organizer': organizer,
+        'kind': kind,
+        'value': value,
+        'months': months,
+        'monthly': monthly,
+        'start': start,
+        'shared': shared ? true : null,
+        'partner': partner,
+        'myShare': myShare,
+        'pays': pays.map((p) => p.toJson()).toList(),
+        'liftedOn': liftedOn,
+        'received': received,
+        'note': note,
+      });
+}
+
 /// Everything the app stores.
 class AppState {
   double salary;
@@ -307,6 +421,7 @@ class AppState {
   List<PaidEntry> paid;
   List<Spend> spends;
   List<WishItem> wishes;
+  List<Chit> chits;
   double wishSavings; // savings you have now
   double wishBuffer; // money never planned for the wishlist
 
@@ -322,6 +437,7 @@ class AppState {
     List<PaidEntry>? paid,
     List<Spend>? spends,
     List<WishItem>? wishes,
+    List<Chit>? chits,
     this.wishSavings = 0,
     this.wishBuffer = 200,
   })  : bills = bills ?? [],
@@ -329,7 +445,8 @@ class AppState {
         freed = freed ?? [],
         paid = paid ?? [],
         spends = spends ?? [],
-        wishes = wishes ?? [];
+        wishes = wishes ?? [],
+        chits = chits ?? [];
 
   factory AppState.empty() => AppState();
 
@@ -348,6 +465,7 @@ class AppState {
         paid: _list(j['paid'], PaidEntry.fromJson),
         spends: _list(j['spends'], Spend.fromJson),
         wishes: _list(j['wishes'], WishItem.fromJson),
+        chits: _list(j['chits'], Chit.fromJson),
         wishSavings: _d(j['wishSavings']),
         wishBuffer: _dn(j['wishBuffer']) ?? 200,
       );
@@ -364,6 +482,7 @@ class AppState {
         'paid': paid.map((p) => p.toJson()).toList(),
         'spends': spends.map((x) => x.toJson()).toList(),
         'wishes': wishes.map((w) => w.toJson()).toList(),
+        'chits': chits.map((c) => c.toJson()).toList(),
         'wishSavings': wishSavings,
         'wishBuffer': wishBuffer,
       };

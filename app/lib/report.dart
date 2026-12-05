@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'chitti.dart';
 import 'logic.dart';
 import 'models.dart';
 
@@ -30,6 +31,8 @@ List<int> buildReport(AppState s) {
   final payments = x['Payments'];
   final spending = x['Spending'];
   final upcoming = x['Upcoming'];
+  final chitSum = x['Chitti'];
+  final chitPays = x['Chitti payments'];
 
   // savings done (insurance etc.), from each item's saving history
   final saves = <(Bill, SaveLogEntry)>[
@@ -134,6 +137,41 @@ List<int> buildReport(AppState s) {
       _t(o.saving ? placeOf(o.bill) : (accName[o.bill.acc] ?? o.bill.acc)),
       _m(o.amt),
     ]);
+  }
+
+  // ---- Chitti ----
+  _header(chitSum, ['Chitti', 'Type', 'Chit value', 'Months', 'Months paid', 'Months left', 'Paid till today', 'You paid', 'Partner', 'Partner paid', 'Still to pay (est.)', 'Received', 'Gain / cost so far']);
+  for (final c in s.chits) {
+    final st = chitStats(c);
+    chitSum.appendRow([
+      _t(c.name),
+      _t(c.kind == 'auction' ? 'Auction' : 'Fixed'),
+      _m(c.value),
+      IntCellValue(c.months),
+      IntCellValue(st.monthsPaid),
+      IntCellValue(st.monthsLeft),
+      _m(st.paid),
+      _m(st.mine),
+      _t(c.shared ? (c.partner ?? 'Partner') : ''),
+      _m(st.partner),
+      _m(st.stillToPay),
+      _m(c.received ?? 0),
+      _m(st.profitSoFar ?? 0),
+    ]);
+  }
+  _header(chitPays, ['Chitti', 'Date', 'Months', 'Paid', 'You', 'Partner', 'Note']);
+  for (final c in s.chits) {
+    for (final p in c.pays) {
+      chitPays.appendRow([
+        _t(c.name),
+        _t(fmtDate(p.date)),
+        IntCellValue(p.count),
+        _m(p.total),
+        _m(p.mine),
+        _m(p.partner),
+        _t(p.note ?? ''),
+      ]);
+    }
   }
 
   x.setDefaultSheet('Months');

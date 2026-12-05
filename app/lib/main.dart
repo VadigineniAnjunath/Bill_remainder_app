@@ -1,4 +1,4 @@
-// Bill Radar — v11: delete from edit screen and all payments, wishlist.
+// Bill Radar — v13: Chitti shares from actual payments.
 
 import 'dart:math';
 
@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chitti.dart';
 import 'forms.dart';
 import 'logic.dart';
 import 'models.dart';
@@ -45,6 +46,7 @@ class _HomePageState extends State<HomePage> {
   int _tab = 0;
   String _filter = 'all';
   String _bank = 'all';
+  String _moreView = 'summary';
   bool _allView = false;
 
   @override
@@ -619,6 +621,95 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  // ---------------- chitti ----------------
+  Future<void> _addChit() async {
+    final res = await Navigator.push<Object>(context, MaterialPageRoute(builder: (_) => const ChitForm()));
+    if (res is! Chit) return;
+    _change(() {
+      _s!.chits.add(res);
+      return '${res.name} added';
+    });
+  }
+
+  Future<void> _openChit(Chit c) async {
+    final res = await Navigator.push<Object>(
+      context,
+      MaterialPageRoute(builder: (_) => ChitDetailPage(chit: c, onChanged: () => Store.save(_s!))),
+    );
+    if (!mounted) return;
+    if (res == 'delete') {
+      _change(() {
+        _s!.chits.remove(c);
+        return '${c.name} deleted';
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
+  Widget _chitTab(AppState s) {
+    final text = Theme.of(context).textTheme;
+    final active = s.chits.where((c) => chitStats(c).monthsLeft > 0).toList();
+    final paidMine = s.chits.fold<double>(0.0, (t, c) => t + chitStats(c).mine);
+    final perMo = active.fold<double>(0.0, (t, c) => t + c.monthly * chitStats(c).myRatio);
+    final stillMine = active.fold<double>(0.0, (t, c) => t + chitStats(c).stillToPay * chitStats(c).myRatio);
+    final list = [...s.chits]..sort((a, b) {
+        final da = chitStats(a).monthsLeft == 0 ? 1 : 0;
+        final db = chitStats(b).monthsLeft == 0 ? 1 : 0;
+        return da != db ? da.compareTo(db) : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('MY CHITTIS', style: text.labelSmall),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(child: _stat('${active.length}', 'Running', null)),
+                Expanded(child: _stat(eur(paidMine), 'You paid till today', Colors.green.shade600)),
+                Expanded(child: _stat(eur(perMo), 'Your part / month', null)),
+              ]),
+              const SizedBox(height: 8),
+              Text('Your part still to pay: about ${eur(stillMine)}', style: text.bodySmall),
+            ]),
+          ),
+        ),
+        if (list.isEmpty)
+          _emptyNote('Tap Add chitti. Then open it every month and tap Record payment after you pay.'),
+        for (final c in list) chitCard(context, c, () => _openChit(c)),
+        if (list.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text('Tap a chitti for full details, your partner\'s share, the lift and the payment history. Reminders still come from Payments.',
+                style: text.bodySmall),
+          ),
+      ],
+    );
+  }
+
+  Widget _moreTab(AppState s) {
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+        child: SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'summary', label: Text('Summary'), icon: Icon(Icons.calendar_month_outlined)),
+              ButtonSegment(value: 'debts', label: Text('Debts'), icon: Icon(Icons.handshake_outlined)),
+            ],
+            selected: {_moreView},
+            onSelectionChanged: (v) => setState(() => _moreView = v.first),
+          ),
+        ),
+      ),
+      Expanded(child: _moreView == 'summary' ? _summaryTab(s) : _debtsTab(s)),
+    ]);
+  }
+
   // ---------------- layout ----------------
   @override
   Widget build(BuildContext context) {
@@ -629,13 +720,14 @@ class _HomePageState extends State<HomePage> {
     final body = switch (_tab) {
       0 => _paymentsTab(s),
       1 => _spendingTab(s),
-      2 => _wishTab(s),
-      3 => _summaryTab(s),
-      _ => _debtsTab(s),
+      2 => _chitTab(s),
+      3 => _wishTab(s),
+      _ => _moreTab(s),
     };
+    final noFab = _tab == 4 && _moreView == 'summary';
     return Scaffold(
       appBar: AppBar(
-        title: Text(const ['Bill Radar', 'Spending', 'Wishlist', 'Summary', 'Debts'][_tab]),
+        title: Text(['Bill Radar', 'Spending', 'Chitti', 'Wishlist', _moreView == 'summary' ? 'Summary' : 'Debts'][_tab]),
         actions: [
           IconButton(
             tooltip: 'Reminders',
@@ -645,17 +737,18 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       body: body,
-      floatingActionButton: _tab == 3
+      floatingActionButton: noFab
           ? null
           : FloatingActionButton.extended(
               onPressed: switch (_tab) {
                 0 => _addBill,
                 1 => _addSpend,
-                2 => _addWish,
+                2 => _addChit,
+                3 => _addWish,
                 _ => _addDebt,
               },
               icon: const Icon(Icons.add),
-              label: Text(const ['Add payment', 'Add spending', 'Add wish', '', 'Add debt'][_tab]),
+              label: Text(const ['Add payment', 'Add spending', 'Add chitti', 'Add wish', 'Add debt'][_tab]),
             ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
@@ -663,9 +756,9 @@ class _HomePageState extends State<HomePage> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'Payments'),
           NavigationDestination(icon: Icon(Icons.shopping_bag_outlined), selectedIcon: Icon(Icons.shopping_bag), label: 'Spending'),
+          NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: 'Chitti'),
           NavigationDestination(icon: Icon(Icons.card_giftcard_outlined), selectedIcon: Icon(Icons.card_giftcard), label: 'Wishlist'),
-          NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month), label: 'Summary'),
-          NavigationDestination(icon: Icon(Icons.handshake_outlined), selectedIcon: Icon(Icons.handshake), label: 'Debts'),
+          NavigationDestination(icon: Icon(Icons.more_horiz), selectedIcon: Icon(Icons.more_horiz), label: 'More'),
         ],
       ),
     );
