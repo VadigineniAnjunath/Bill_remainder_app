@@ -1,4 +1,4 @@
-// Data model for Bill Radar.
+// Data model for Bill Radar (v16: banks, sections, recharge, themes, debt repayments).
 // Field names match the web version's backup JSON exactly, so a backup
 // imports without any conversion.
 
@@ -51,6 +51,7 @@ class Bill {
   double saved; // saved so far for the next payment
   List<SaveLogEntry> saveLog;
   bool example;
+  int? remind; // recharge: remind this many days before it runs out
 
   Bill({
     required this.id,
@@ -71,6 +72,7 @@ class Bill {
     this.saved = 0,
     List<SaveLogEntry>? saveLog,
     this.example = false,
+    this.remind,
   }) : saveLog = saveLog ?? [];
 
   factory Bill.fromJson(Map<String, dynamic> j) => Bill(
@@ -94,6 +96,7 @@ class Bill {
             .map((e) => SaveLogEntry.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
         example: j['example'] == true,
+        remind: _in(j['remind']),
       );
 
   Map<String, dynamic> toJson() => _clean({
@@ -115,29 +118,56 @@ class Bill {
         'saved': saved == 0 ? null : saved,
         'saveLog': saveLog.isEmpty ? null : saveLog.map((e) => e.toJson()).toList(),
         'example': example ? true : null,
+        'remind': remind,
       });
 }
 
-/// Money borrowed or lent.
+/// One repayment of a debt.
+class DebtPay {
+  String date;
+  double amt;
+  DebtPay({required this.date, required this.amt});
+  factory DebtPay.fromJson(Map<String, dynamic> j) => DebtPay(date: j['date'].toString(), amt: _d(j['amt']));
+  Map<String, dynamic> toJson() => {'date': date, 'amt': amt};
+}
+
+/// Money borrowed or lent. [amt] is what is still left; [orig] the full amount.
 class Debt {
   String id;
   String name;
   String dir; // owe | owed
   double amt;
+  double? orig;
   String? due;
   String? note;
   bool example;
+  List<DebtPay> pays;
 
-  Debt({required this.id, required this.name, required this.dir, required this.amt, this.due, this.note, this.example = false});
+  Debt({
+    required this.id,
+    required this.name,
+    required this.dir,
+    required this.amt,
+    this.orig,
+    this.due,
+    this.note,
+    this.example = false,
+    List<DebtPay>? pays,
+  }) : pays = pays ?? [];
+
+  /// Full amount (falls back to what is left + what was paid back).
+  double get total => orig ?? (amt + pays.fold<double>(0.0, (t, p) => t + p.amt));
 
   factory Debt.fromJson(Map<String, dynamic> j) => Debt(
         id: (j['id'] ?? DateTime.now().microsecondsSinceEpoch).toString(),
         name: (j['name'] ?? '').toString(),
         dir: (j['dir'] ?? 'owe').toString(),
         amt: _d(j['amt']),
+        orig: _dn(j['orig']),
         due: _sn(j['due']),
         note: _sn(j['note']),
         example: j['example'] == true,
+        pays: ((j['pays'] as List?) ?? []).map((e) => DebtPay.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
       );
 
   Map<String, dynamic> toJson() => _clean({
@@ -145,9 +175,11 @@ class Debt {
         'name': name,
         'dir': dir,
         'amt': amt,
+        'orig': orig,
         'due': due,
         'note': note,
         'example': example ? true : null,
+        'pays': pays.isEmpty ? null : pays.map((p) => p.toJson()).toList(),
       });
 }
 
@@ -256,6 +288,7 @@ class WishItem {
   int? emiMonths;
   String? note;
   String added;
+  String? emoji;
 
   WishItem({
     required this.id,
@@ -267,6 +300,7 @@ class WishItem {
     this.emiMonths,
     this.note,
     required this.added,
+    this.emoji,
   });
 
   factory WishItem.fromJson(Map<String, dynamic> j) => WishItem(
@@ -279,6 +313,7 @@ class WishItem {
         emiMonths: _in(j['emiMonths']),
         note: _sn(j['note']),
         added: (j['added'] ?? '2026-01-01').toString(),
+        emoji: _sn(j['emoji']),
       );
 
   Map<String, dynamic> toJson() => _clean({
@@ -291,6 +326,7 @@ class WishItem {
         'emiMonths': emiMonths,
         'note': note,
         'added': added,
+        'emoji': emoji,
       });
 }
 
@@ -408,6 +444,51 @@ class Chit {
       });
 }
 
+/// A bank account (or cash) that payments come from.
+class BankDef {
+  String id;
+  String name;
+  int color; // ARGB
+  BankDef({required this.id, required this.name, required this.color});
+  factory BankDef.fromJson(Map<String, dynamic> j) =>
+      BankDef(id: j['id'].toString(), name: (j['name'] ?? j['id']).toString(), color: _in(j['color']) ?? 0xFF7AA2FF);
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'color': color};
+}
+
+/// A group of payments: EMIs, Rent & bills, Subscriptions … or one you made yourself.
+class SectionDef {
+  String key;
+  String name;
+  String emoji;
+  int? color; // null = the theme's colour for this section
+  SectionDef({required this.key, required this.name, required this.emoji, this.color});
+  bool get builtIn => builtInSections.contains(key);
+  factory SectionDef.fromJson(Map<String, dynamic> j) => SectionDef(
+        key: j['key'].toString(),
+        name: (j['name'] ?? j['key']).toString(),
+        emoji: (j['emoji'] ?? '📦').toString(),
+        color: _in(j['color']),
+      );
+  Map<String, dynamic> toJson() => _clean({'key': key, 'name': name, 'emoji': emoji, 'color': color});
+}
+
+const builtInSections = ['emi', 'bill', 'sub', 'rech', 'chit', 'ins'];
+
+List<BankDef> defaultBanks() => [
+      BankDef(id: 'cb', name: 'Commerzbank', color: 0xFFF5D547),
+      BankDef(id: 'n26', name: 'N26', color: 0xFF5EC8C0),
+      BankDef(id: 'cash', name: 'Cash', color: 0xFFA78BFA),
+    ];
+
+List<SectionDef> defaultSections() => [
+      SectionDef(key: 'emi', name: 'EMIs', emoji: '💳'),
+      SectionDef(key: 'bill', name: 'Rent & bills', emoji: '🏠'),
+      SectionDef(key: 'sub', name: 'Subscriptions', emoji: '🔁'),
+      SectionDef(key: 'ins', name: 'Insurance', emoji: '🛡'),
+      SectionDef(key: 'rech', name: 'Recharge', emoji: '📶'),
+      SectionDef(key: 'chit', name: 'Chitti', emoji: '🪙'),
+    ];
+
 /// Everything the app stores.
 class AppState {
   double salary;
@@ -424,6 +505,9 @@ class AppState {
   List<Chit> chits;
   double wishSavings; // savings you have now
   double wishBuffer; // money never planned for the wishlist
+  List<BankDef> banks;
+  List<SectionDef> sections;
+  String theme;
 
   AppState({
     this.salary = 0,
@@ -440,7 +524,12 @@ class AppState {
     List<Chit>? chits,
     this.wishSavings = 0,
     this.wishBuffer = 200,
-  })  : bills = bills ?? [],
+    List<BankDef>? banks,
+    List<SectionDef>? sections,
+    this.theme = 'midnight',
+  })  : banks = banks ?? defaultBanks(),
+        sections = sections ?? defaultSections(),
+        bills = bills ?? [],
         debts = debts ?? [],
         freed = freed ?? [],
         paid = paid ?? [],
@@ -453,7 +542,9 @@ class AppState {
   static List<T> _list<T>(dynamic v, T Function(Map<String, dynamic>) f) =>
       ((v as List?) ?? []).map((e) => f(Map<String, dynamic>.from(e as Map))).toList();
 
-  factory AppState.fromJson(Map<String, dynamic> j) => AppState(
+  factory AppState.fromJson(Map<String, dynamic> j) => AppState._from(j).._upgrade();
+
+  factory AppState._from(Map<String, dynamic> j) => AppState(
         salary: _d(j['salary']),
         salaryAcc: (j['salaryAcc'] ?? 'cb').toString(),
         salaryExample: j['salaryExample'] == true,
@@ -468,7 +559,34 @@ class AppState {
         chits: _list(j['chits'], Chit.fromJson),
         wishSavings: _d(j['wishSavings']),
         wishBuffer: _dn(j['wishBuffer']) ?? 200,
+        banks: j['banks'] is List ? _list(j['banks'], BankDef.fromJson) : null,
+        sections: j['sections'] is List ? _list(j['sections'], SectionDef.fromJson) : null,
+        theme: (j['theme'] ?? 'midnight').toString(),
       );
+
+  /// Older data (before v16): make sure every bank and section that is used exists.
+  void _upgrade() {
+    if (banks.isEmpty) banks = defaultBanks();
+    if (sections.isEmpty) sections = defaultSections();
+    final usedAcc = <String>{salaryAcc, ...bills.map((b) => b.acc), ...spends.map((x) => x.acc), ...paid.map((p) => p.acc)};
+    for (final a in usedAcc) {
+      if (a.isNotEmpty && !banks.any((b) => b.id == a)) {
+        final d = defaultBanks().where((b) => b.id == a);
+        banks.add(d.isNotEmpty ? d.first : BankDef(id: a, name: a, color: 0xFF94A3B8));
+      }
+    }
+    // built-in sections added in later versions (e.g. Recharge)
+    for (final d in defaultSections()) {
+      if (!sections.any((x) => x.key == d.key)) sections.add(d);
+    }
+    final usedTypes = <String>{...bills.map((b) => b.type), ...paid.map((p) => p.type)};
+    for (final t in usedTypes) {
+      if (!sections.any((x) => x.key == t)) sections.add(SectionDef(key: t, name: t, emoji: '📦'));
+    }
+    for (final d in debts) {
+      d.orig ??= d.amt + d.pays.fold<double>(0.0, (t, p) => t + p.amt);
+    }
+  }
 
   Map<String, dynamic> toJson() => {
         'salary': salary,
@@ -485,5 +603,8 @@ class AppState {
         'chits': chits.map((c) => c.toJson()).toList(),
         'wishSavings': wishSavings,
         'wishBuffer': wishBuffer,
+        'banks': banks.map((b) => b.toJson()).toList(),
+        'sections': sections.map((x) => x.toJson()).toList(),
+        'theme': theme,
       };
 }

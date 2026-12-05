@@ -1,4 +1,4 @@
-// Bill Radar rules, ported from the web version.
+// Bill Radar rules, ported from the web version (v16: banks, sections, recharge every N days).
 // All dates are plain yyyy-mm-dd strings; date math uses UTC to avoid
 // daylight-saving surprises.
 
@@ -15,13 +15,44 @@ const currencies = {'EUR': 'Euro (€)', 'INR': 'Indian rupee (₹)'};
 NumberFormat _fmtEur = NumberFormat.currency(locale: 'de_DE', symbol: '€');
 NumberFormat _fmtInr = NumberFormat.currency(locale: 'en_IN', symbol: '₹');
 String eur(double n) => (currency == 'INR' ? _fmtInr : _fmtEur).format(n);
+final NumberFormat _fmtEur0 = NumberFormat.currency(locale: 'de_DE', symbol: '€', decimalDigits: 0);
+final NumberFormat _fmtInr0 = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+
+/// Rounded money, for small labels: 126 € / ₹126.
+String eur0(double n) => (currency == 'INR' ? _fmtInr0 : _fmtEur0).format(n);
 String curSym() => currency == 'INR' ? '₹' : '€';
 String fmtDate(String s) => DateFormat('dd.MM.yyyy').format(parseD(s));
 String monYr(String s) => DateFormat('MMM yyyy').format(parseD(s));
 
-const accName = {'cb': 'Commerzbank', 'n26': 'N26', 'cash': 'Cash'};
-const typeLabel = {'sub': 'Subscription', 'emi': 'EMI', 'chit': 'Chitti', 'ins': 'Insurance', 'bill': 'Bill'};
+/// Bank names by id and section names by key. Filled from the saved data by [applyState].
+Map<String, String> accName = {'cb': 'Commerzbank', 'n26': 'N26', 'cash': 'Cash'};
+Map<String, String> typeLabel = {'sub': 'Subscriptions', 'emi': 'EMIs', 'chit': 'Chitti', 'ins': 'Insurance', 'bill': 'Rent & bills', 'rech': 'Recharge'};
+List<SectionDef> sections = defaultSections();
 const repLabel = {'none': 'Once', 'weekly': 'Weekly', 'monthly': 'Monthly', 'quarterly': 'Quarterly', 'yearly': 'Yearly'};
+
+/// Copies the settings that the rules need out of the saved data.
+void applyState(AppState s) {
+  cycleDay = s.cycleDay;
+  currency = s.currency;
+  accName = {for (final b in s.banks) b.id: b.name};
+  typeLabel = {for (final x in s.sections) x.key: x.name};
+  sections = s.sections;
+}
+
+String secEmoji(String key) {
+  for (final x in sections) {
+    if (x.key == key) return x.emoji;
+  }
+  return '📦';
+}
+
+/// 'd28' = every 28 days (recharge plans).
+int? repDays(String rep) => rep.startsWith('d') ? int.tryParse(rep.substring(1)) : null;
+
+String repText(String rep) {
+  final n = repDays(rep);
+  return n != null ? 'Every $n days' : (repLabel[rep] ?? rep);
+}
 
 // ---------- dates ----------
 DateTime parseD(String s) {
@@ -44,7 +75,14 @@ int daysUntil(String s) => parseD(s).difference(todayD()).inDays;
 
 const _monthsOf = {'monthly': 1, 'quarterly': 3, 'yearly': 12};
 const periodM = {'quarterly': 3, 'yearly': 12};
-const perMonth = {'none': 0.0, 'weekly': 52 / 12, 'monthly': 1.0, 'quarterly': 1 / 3, 'yearly': 1 / 12};
+const _perMonth = {'none': 0.0, 'weekly': 52 / 12, 'monthly': 1.0, 'quarterly': 1 / 3, 'yearly': 1 / 12};
+
+/// How many times a month a repeat setting pays, on average.
+double perMonthOf(String rep) {
+  final n = repDays(rep);
+  if (n != null && n > 0) return 30.44 / n;
+  return _perMonth[rep] ?? 0.0;
+}
 
 /// Same day of the month, [m] months later (clamped to the month's last day).
 DateTime _addMonths(DateTime d, int m) {
@@ -56,6 +94,8 @@ DateTime _addMonths(DateTime d, int m) {
 /// The next due date after [s] for a repeat setting.
 String advance(String s, String rep) {
   final d = parseD(s);
+  final nd = repDays(rep);
+  if (nd != null) return iso(d.add(Duration(days: nd)));
   if (rep == 'weekly') return iso(d.add(const Duration(days: 7)));
   return iso(_addMonths(d, _monthsOf[rep] ?? 0));
 }
@@ -179,7 +219,7 @@ SavePlan? savePlan(Bill b) {
 // ---------- totals ----------
 /// Average fixed cost per month.
 double monthlyFixed(AppState s) =>
-    s.bills.fold(0.0, (double sum, Bill b) => sum + b.amt * (perMonth[b.rep] ?? 0.0));
+    s.bills.fold(0.0, (double sum, Bill b) => sum + b.amt * perMonthOf(b.rep));
 
 /// Money still to pay from today to the end of this month (overdue included).
 double dueThisMonth(Bill b) {
@@ -256,6 +296,10 @@ String pay(AppState s, Bill b) {
     }
     b.date = advance(b.date, b.rep);
     return '${b.name} paid · ${b.monthsLeft} months left';
+  }
+  if (b.type == 'rech' && repDays(b.rep) != null) {
+    b.date = iso(todayD().add(Duration(days: repDays(b.rep)!)));
+    return '${b.name} recharged · runs out on ${fmtDate(b.date)}';
   }
   if (b.rep == 'none') {
     s.bills.remove(b);
@@ -346,6 +390,8 @@ const spendCats = {
   'travel': '🚆 Transport',
   'fun': '🎬 Fun',
   'family': '🎁 Family & gifts',
+  'health': '💊 Health',
+  'home': '🧴 Home',
   'other': '📦 Other',
 };
 
@@ -419,6 +465,8 @@ int countUntil(String start, String rep, String end) {
 /// The due date before [s] (null for one-off payments).
 String? back(String s, String rep) {
   final d = parseD(s);
+  final nd = repDays(rep);
+  if (nd != null) return iso(d.subtract(Duration(days: nd)));
   if (rep == 'weekly') return iso(d.subtract(const Duration(days: 7)));
   final m = _monthsOf[rep];
   if (m == null) return null;
@@ -432,13 +480,13 @@ class AccTotal {
 }
 
 Map<String, AccTotal> accountTotals(AppState s) {
-  final m = <String, AccTotal>{'cb': AccTotal(), 'n26': AccTotal(), 'cash': AccTotal()};
+  final m = <String, AccTotal>{for (final k in accName.keys) k: AccTotal()};
   for (final b in s.bills) {
-    final a = m[b.acc] ?? m['cb']!;
-    a.avg += b.amt * (perMonth[b.rep] ?? 0.0);
+    final a = m.putIfAbsent(b.acc, () => AccTotal());
+    a.avg += b.amt * perMonthOf(b.rep);
     a.month += dueThisMonth(b);
   }
-  if (m['cash']!.avg == 0 && m['cash']!.month == 0) m.remove('cash');
+  m.removeWhere((k, v) => k != s.salaryAcc && v.avg == 0 && v.month == 0);
   return m;
 }
 
@@ -447,8 +495,8 @@ List<String> transferLines(AppState s) {
   final t = accountTotals(s);
   final from = accName[s.salaryAcc] ?? 'Commerzbank';
   final lines = <String>[];
-  for (final k in ['cb', 'n26']) {
-    if (k == s.salaryAcc) continue;
+  for (final k in t.keys) {
+    if (k == s.salaryAcc || k == 'cash') continue;
     final a = t[k]!;
     if (a.avg > 0 || a.month > 0) {
       lines.add('Move ${eur(a.month)} from $from to ${accName[k]} this month, and about ${eur(a.avg)} every month after that.');
@@ -479,11 +527,9 @@ List<String> transferLines(AppState s) {
 }
 
 // ---------- 12-month summary ----------
-const sumCols = [('emi', 'EMIs'), ('chit', 'Chitti'), ('ins', 'Insurance'), ('sub', 'Subs'), ('bill', 'Bills')];
-
 class MonthRow {
   final String month; // yyyy-mm
-  final Map<String, double> by = {'emi': 0, 'chit': 0, 'ins': 0, 'sub': 0, 'bill': 0};
+  final Map<String, double> by = {}; // section key → amount
   final List<String> ends = [];
   String range = ''; // e.g. 30 Oct – 29 Nov
   MonthRow(this.month);

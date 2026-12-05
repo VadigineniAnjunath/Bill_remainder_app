@@ -5,6 +5,8 @@
 
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_all.dart' as tzdata;
@@ -13,11 +15,11 @@ import 'package:timezone/timezone.dart' as tz;
 import 'logic.dart';
 import 'models.dart';
 
-class _Reminder {
+class Reminder {
   final tz.TZDateTime when;
   final String title;
   final String body;
-  _Reminder(this.when, this.title, this.body);
+  Reminder(this.when, this.title, this.body);
 }
 
 class Notifier {
@@ -45,6 +47,7 @@ class Notifier {
   static String timeLabel() => '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
 
   static Future<void> init() async {
+    if (kIsWeb) return; // phone reminders only on Android
     if (_ready) return;
     tzdata.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Europe/Berlin'));
@@ -69,21 +72,23 @@ class Notifier {
 
   /// Asks Android 13+ for permission. Returns true when allowed.
   static Future<bool> requestPermission() async {
+    if (kIsWeb) return false;
     await init();
     final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     return await android?.requestNotificationsPermission() ?? false;
   }
 
   static Future<void> test() async {
+    if (kIsWeb) return;
     await init();
     await _plugin.show(9999, 'Bill Radar', 'Notifications work ✓ Reminders come at ${timeLabel()}.', _details);
   }
 
   /// Cancels all reminders and schedules the upcoming ones. Returns how many.
   static Future<int> reschedule(AppState s) async {
+    if (kIsWeb) return 0;
     await init();
-    cycleDay = s.cycleDay;
-    currency = s.currency;
+    applyState(s);
     await _plugin.cancelAll();
     if (!enabled) return 0;
     final list = plan(s);
@@ -103,21 +108,29 @@ class Notifier {
   }
 
   /// All reminders for the next 35 days, earliest first.
-  static List<_Reminder> plan(AppState s) {
+  static List<Reminder> plan(AppState s) {
     final now = tz.TZDateTime.now(tz.local);
     final horizon = iso(todayD().add(const Duration(days: 35)));
-    final out = <_Reminder>[];
+    final out = <Reminder>[];
 
     void at(String day, String title, String body) {
       final d = parseD(day);
       final t = tz.TZDateTime(tz.local, d.year, d.month, d.day, hour, minute);
-      if (t.isAfter(now)) out.add(_Reminder(t, title, body));
+      if (t.isAfter(now)) out.add(Reminder(t, title, body));
     }
 
     String dayBeforeOf(String day) => iso(parseD(day).subtract(const Duration(days: 1)));
 
     for (final b in s.bills) {
       final acc = accName[b.acc] ?? b.acc;
+      // recharge plans: warn the chosen number of days before the plan runs out
+      if (b.type == 'rech' && repDays(b.rep) != null) {
+        final remind = b.remind ?? 2;
+        at(iso(parseD(b.date).subtract(Duration(days: remind))), '📶 ${b.name} runs out on ${fmtDate(b.date)}',
+            'Recharge ${eur(b.amt)} from $acc');
+        at(b.date, '📶 ${b.name} runs out today', 'Recharge ${eur(b.amt)} from $acc');
+        continue;
+      }
       var d = b.date;
       var owed = isLoan(b) ? b.owed! : double.infinity;
       var cnt = isChit(b) ? b.monthsLeft! : 1 << 30;
@@ -164,8 +177,8 @@ class Notifier {
     // transfer reminder on the first day of your next month (rent / salary day)
     final first = nextPeriod().$1;
     final totals = accountTotals(s);
-    for (final k in ['cb', 'n26']) {
-      if (k == s.salaryAcc) continue;
+    for (final k in totals.keys) {
+      if (k == s.salaryAcc || k == 'cash') continue;
       final a = totals[k]!;
       if (a.avg > 0) {
         at(first, 'Transfer to ${accName[k]}', 'Move about ${eur(a.avg)} from ${accName[s.salaryAcc]} to ${accName[k]} this month');

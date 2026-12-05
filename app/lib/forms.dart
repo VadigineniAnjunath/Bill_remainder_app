@@ -12,20 +12,18 @@ String numText(double? v) {
   return v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 }
 
-const _border = OutlineInputBorder();
-
 Widget textField(TextEditingController c, String label, {bool number = false, String? hint}) => TextField(
       controller: c,
       keyboardType: number ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
       textCapitalization: number ? TextCapitalization.none : TextCapitalization.sentences,
-      decoration: InputDecoration(labelText: label, hintText: hint, border: _border),
+      decoration: InputDecoration(labelText: label, hintText: hint),
     );
 
 Widget dropField(String label, String value, Map<String, String> items, ValueChanged<String> onChanged) =>
     DropdownButtonFormField<String>(
       key: ValueKey('$label|$value'),
       initialValue: items.containsKey(value) ? value : items.keys.first,
-      decoration: InputDecoration(labelText: label, border: _border),
+      decoration: InputDecoration(labelText: label),
       items: [for (final e in items.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
       onChanged: (v) {
         if (v != null) onChanged(v);
@@ -48,7 +46,6 @@ Widget dateField(BuildContext context, String label, String? value, ValueChanged
     child: InputDecorator(
       decoration: InputDecoration(
         labelText: label,
-        border: _border,
         suffixIcon: clearable && value != null
             ? IconButton(icon: const Icon(Icons.clear), onPressed: () => onChanged(null))
             : const Icon(Icons.calendar_today_outlined),
@@ -65,8 +62,10 @@ void showError(BuildContext context, String msg) =>
 // Add / edit a payment
 // ---------------------------------------------------------------------------
 class BillForm extends StatefulWidget {
-  const BillForm({super.key, this.bill});
+  const BillForm({super.key, this.bill, required this.s, this.type});
   final Bill? bill;
+  final AppState s;
+  final String? type; // pre-selected section for a new payment
 
   @override
   State<BillForm> createState() => _BillFormState();
@@ -86,6 +85,13 @@ class _BillFormState extends State<BillForm> {
   String _saveTo = 'n26space';
   String _date = todayS();
   String? _end;
+  // recharge
+  int _days = 28;
+  String _last = todayS();
+  int _remind = 2;
+  final _daysC = TextEditingController();
+
+  bool get _isRech => _type == 'rech';
 
   bool get _isEmi => _type == 'emi';
   bool get _isChit => _type == 'chit';
@@ -95,6 +101,9 @@ class _BillFormState extends State<BillForm> {
   void initState() {
     super.initState();
     final b = widget.bill;
+    _acc = widget.s.salaryAcc;
+    final t0 = widget.type;
+    if (b == null && t0 != null && t0 != 'all' && typeLabel.containsKey(t0)) _setTypeQuiet(t0);
     if (b != null) {
       _name.text = b.name;
       _amt.text = numText(b.amt);
@@ -109,28 +118,40 @@ class _BillFormState extends State<BillForm> {
       _saveTo = b.saveTo ?? 'n26space';
       _space.text = b.space ?? '';
       _note.text = b.note ?? '';
+      final nd = repDays(b.rep);
+      if (nd != null) {
+        _days = nd;
+        _last = iso(parseD(b.date).subtract(Duration(days: nd)));
+        _remind = b.remind ?? 2;
+        _rep = 'monthly';
+      }
     }
+    if (![28, 30, 56, 84].contains(_days)) _daysC.text = '$_days';
+    if (!accName.containsKey(_acc) && accName.isNotEmpty) _acc = accName.keys.first;
+    if (!typeLabel.containsKey(_type) && typeLabel.isNotEmpty) _type = typeLabel.keys.first;
   }
 
   @override
   void dispose() {
-    for (final c in [_name, _amt, _owed, _orig, _months, _space, _note]) {
+    for (final c in [_name, _amt, _owed, _orig, _months, _space, _note, _daysC]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  void _setType(String t) {
-    setState(() {
+  void _setType(String t) => setState(() => _setTypeQuiet(t));
+
+  void _setTypeQuiet(String t) {
+    {
       _type = t;
-      if (widget.bill == null && t == 'sub') _acc = 'n26';
+      if (widget.bill == null && t == 'sub' && accName.containsKey('n26')) _acc = 'n26';
       if (t == 'ins') {
         _rep = 'quarterly';
         _saveTo = 'n26space';
         if (_space.text.isEmpty) _space.text = 'Insurance';
       }
       if ((t == 'emi' || t == 'chit') && _rep == 'none') _rep = 'monthly';
-    });
+    }
   }
 
   void _save() {
@@ -138,15 +159,23 @@ class _BillFormState extends State<BillForm> {
     final amt = parseNum(_amt.text);
     if (name.isEmpty) return showError(context, 'Enter a name');
     if (amt == null || amt <= 0) return showError(context, 'Enter an amount above 0');
+    if (_isRech) {
+      final cd = int.tryParse(_daysC.text.trim());
+      if (_daysC.text.trim().isNotEmpty) {
+        if (cd == null || cd < 1 || cd > 400) return showError(context, 'Plan days must be 1–400');
+        _days = cd;
+      }
+    }
     final old = widget.bill;
     final b = Bill(
       id: old?.id ?? '${DateTime.now().microsecondsSinceEpoch}',
       name: name,
       type: _type,
       amt: r2(amt),
-      date: _date,
-      rep: _rep,
+      date: _isRech ? iso(parseD(_last).add(Duration(days: _days))) : _date,
+      rep: _isRech ? 'd$_days' : (repLabel.containsKey(_rep) ? _rep : 'monthly'),
       acc: _acc,
+      remind: _isRech ? _remind : null,
       saved: old?.saved ?? 0,
       saveLog: old == null ? null : List.of(old.saveLog),
       saveNext: old?.saveNext,
@@ -176,6 +205,46 @@ class _BillFormState extends State<BillForm> {
     Navigator.pop(context, b);
   }
 
+  List<Widget> _rechargeFields(BuildContext context) {
+    const gap = SizedBox(height: 14);
+    final custom = _daysC.text.trim().isNotEmpty;
+    final runsOut = iso(parseD(_last).add(Duration(days: int.tryParse(_daysC.text.trim()) ?? _days)));
+    return [
+      Text('Plan validity', style: Theme.of(context).textTheme.labelLarge),
+      const SizedBox(height: 8),
+      Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        for (final n in [28, 30, 56, 84])
+          ChoiceChip(
+            label: Text('$n days'),
+            showCheckmark: false,
+            selected: !custom && _days == n,
+            onSelected: (_) => setState(() {
+              _days = n;
+              _daysC.clear();
+            }),
+          ),
+        SizedBox(
+          width: 110,
+          child: TextField(
+            controller: _daysC,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'Other', isDense: true),
+            onChanged: (_) => setState(() {}),
+          ),
+        ),
+      ]),
+      gap,
+      dateField(context, 'Last recharge', _last, (v) => setState(() => _last = v ?? _last)),
+      gap,
+      dropField('Remind me', '$_remind', const {'1': '1 day before', '2': '2 days before', '3': '3 days before', '5': '5 days before'},
+          (v) => setState(() => _remind = int.parse(v))),
+      const SizedBox(height: 6),
+      Text('Runs out on ${fmtDate(runsOut)} · reminder ${fmtDate(iso(parseD(runsOut).subtract(Duration(days: _remind))))}',
+          style: Theme.of(context).textTheme.bodySmall),
+      gap,
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final reps = (_isEmi || _isChit) ? (Map.of(repLabel)..remove('none')) : repLabel;
@@ -202,15 +271,19 @@ class _BillFormState extends State<BillForm> {
         children: [
           textField(_name, 'Name', hint: 'e.g. Laptop, Netflix, Home Rent'),
           gap,
-          dropField('Type', _type, const {'sub': 'Subscription', 'emi': 'EMI / Loan', 'chit': 'Chitti', 'ins': 'Insurance', 'bill': 'Bill / Rent'}, _setType),
+          dropField('Section', _type, {for (final x in sections) x.key: '${x.emoji} ${x.name}'}, _setType),
           gap,
-          textField(_amt, _isEmi ? 'Monthly payment (${curSym()})' : 'Amount (${curSym()})', number: true),
+          textField(_amt, _isEmi ? 'Monthly payment (${curSym()})' : (_isRech ? 'Recharge amount (${curSym()})' : 'Amount (${curSym()})'), number: true),
           gap,
-          dateField(context, 'Next due date', _date, (v) => setState(() => _date = v ?? _date)),
-          gap,
+          if (_isRech) ..._rechargeFields(context) else ...[
+            dateField(context, 'Next due date', _date, (v) => setState(() => _date = v ?? _date)),
+            gap,
+          ],
           dropField('Pays from', _acc, accName, (v) => setState(() => _acc = v)),
-          gap,
-          dropField('Repeats', _rep, reps, (v) => setState(() => _rep = v)),
+          if (!_isRech) ...[
+            gap,
+            dropField('Repeats', _rep, reps, (v) => setState(() => _rep = v)),
+          ],
           if (_isEmi) ...[
             gap,
             textField(_owed, 'Amount still owed (${curSym()})', number: true, hint: 'e.g. 340'),
@@ -290,8 +363,10 @@ class _DebtFormState extends State<DebtForm> {
       name: name,
       dir: _dir,
       amt: r2(amt),
+      orig: old == null ? r2(amt) : old.orig,
       due: _due,
       example: old?.example ?? false,
+      pays: old == null ? null : List.of(old.pays),
     );
     final note = _note.text.trim();
     if (note.isNotEmpty) d.note = note;
@@ -429,7 +504,7 @@ class _SpendFormState extends State<SpendForm> {
   final _amt = TextEditingController();
   final _note = TextEditingController();
   String _cat = 'food';
-  String _acc = 'cb';
+  String _acc = accName.keys.isNotEmpty ? accName.keys.first : 'cb';
   String _date = todayS();
 
   @override
@@ -473,7 +548,19 @@ class _SpendFormState extends State<SpendForm> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.spend == null ? 'Add spending' : 'Edit spending'),
-        actions: [TextButton(onPressed: _save, child: const Text('Save'))],
+        actions: [
+          if (widget.spend != null)
+            IconButton(
+              tooltip: 'Delete',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () async {
+                if (await askConfirm(context, 'Delete this spending?', 'Delete') && context.mounted) {
+                  Navigator.pop(context, 'delete');
+                }
+              },
+            ),
+          TextButton(onPressed: _save, child: const Text('Save')),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -483,13 +570,37 @@ class _SpendFormState extends State<SpendForm> {
             autofocus: widget.spend == null,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             style: Theme.of(context).textTheme.headlineSmall,
-            decoration: InputDecoration(labelText: 'Amount (${curSym()})', border: const OutlineInputBorder()),
+            decoration: InputDecoration(labelText: 'Amount (${curSym()})'),
           ),
           gap,
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final c in spendCats.entries)
-              ChoiceChip(label: Text(c.value), selected: _cat == c.key, onSelected: (_) => setState(() => _cat = c.key)),
-          ]),
+          LayoutBuilder(builder: (context, box) {
+            final w = (box.maxWidth - 3 * 8) / 4;
+            final cs = Theme.of(context).colorScheme;
+            return Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final c in spendCats.entries)
+                InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => setState(() => _cat = c.key),
+                  child: Container(
+                    width: w,
+                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: _cat == c.key ? cs.primary : Colors.transparent, width: 2),
+                    ),
+                    child: Column(children: [
+                      Text(c.value.split(' ').first, style: const TextStyle(fontSize: 22)),
+                      const SizedBox(height: 2),
+                      Text(c.value.split(' ').skip(1).join(' '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _cat == c.key ? cs.onSurface : cs.onSurfaceVariant)),
+                    ]),
+                  ),
+                ),
+            ]);
+          }),
           gap,
           dateField(context, 'Date', _date, (v) => setState(() => _date = v ?? _date)),
           gap,
@@ -523,6 +634,7 @@ class _WishFormState extends State<WishForm> {
   final _note = TextEditingController();
   String _prio = 'nice';
   String _mode = 'once';
+  String _emoji = '🎁';
 
   @override
   void initState() {
@@ -536,6 +648,7 @@ class _WishFormState extends State<WishForm> {
       _emiAmt.text = numText(w.emiAmt);
       _emiMonths.text = w.emiMonths?.toString() ?? '';
       _note.text = w.note ?? '';
+      _emoji = w.emoji ?? '🎁';
     }
   }
 
@@ -559,6 +672,7 @@ class _WishFormState extends State<WishForm> {
       prio: _prio,
       mode: _mode,
       added: widget.wish?.added ?? todayS(),
+      emoji: _emoji,
     );
     if (_mode == 'emi') {
       final m = int.tryParse(_emiMonths.text.trim());
@@ -583,6 +697,25 @@ class _WishFormState extends State<WishForm> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final e in wishEmojis)
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => setState(() => _emoji = e),
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: _emoji == e ? Theme.of(context).colorScheme.primary : Colors.transparent, width: 2),
+                  ),
+                  child: Text(e, style: const TextStyle(fontSize: 20)),
+                ),
+              ),
+          ]),
+          gap,
           textField(_name, 'What do you want to buy?', hint: 'e.g. Laptop, Bike, Flight to India'),
           gap,
           textField(_price, 'Price (${curSym()})', number: true),
@@ -605,6 +738,8 @@ class _WishFormState extends State<WishForm> {
     );
   }
 }
+
+const wishEmojis = ['🎁', '🎧', '📱', '💻', '✈️', '🚲', '🎮', '⌚', '👟', '🛋', '📷', '🚗'];
 
 /// Savings you have now + safety buffer.
 Future<(double, double)?> askWishSettings(BuildContext context, double savings, double buffer) {

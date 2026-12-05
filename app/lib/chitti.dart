@@ -4,10 +4,16 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
+import 'app.dart';
 import 'forms.dart';
 import 'logic.dart';
 import 'models.dart';
+import 'settings.dart';
+import 'store.dart';
+import 'theme.dart';
+import 'ui.dart';
 
 const _tab = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
@@ -94,73 +100,149 @@ ChitStats chitStats(Chit c) {
 String _pct(double v) => '${v.toStringAsFixed(v.roundToDouble() == v ? 0 : 1)} %';
 
 // ---------------------------------------------------------------------------
-// Card in the Chitti list
+// Chitti tab
 // ---------------------------------------------------------------------------
-Widget chitCard(BuildContext context, Chit c, VoidCallback onTap) {
-  final st = chitStats(c);
-  final text = Theme.of(context).textTheme;
-  final cs = Theme.of(context).colorScheme;
-  final done = st.monthsLeft == 0;
-  return Card(
-    child: InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text(c.name, style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
-            Text(eur(c.value), style: _tab.copyWith(fontWeight: FontWeight.w600)),
-          ]),
-          const SizedBox(height: 6),
-          Wrap(spacing: 6, runSpacing: 4, children: [
-            _chip(context, c.kind == 'auction' ? 'Auction' : 'Fixed'),
-            if (c.shared) _chip(context, 'Shared with ${c.partner ?? 'partner'}'),
-            if (c.liftedOn != null) _chip(context, '✓ Lifted ${monYr(c.liftedOn!)}', color: Colors.green.shade600),
-            if (done) _chip(context, 'Finished', color: Colors.green.shade600),
-          ]),
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: LinearProgressIndicator(
-              value: c.months > 0 ? min(1.0, st.monthsPaid / c.months) : 0,
-              minHeight: 8,
-              backgroundColor: cs.surfaceContainerHighest,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text('${st.monthsPaid} of ${c.months} months paid · ${st.monthsLeft} left', style: text.bodySmall),
-          const SizedBox(height: 4),
-          Text('Paid till today ${eur(st.paid)} · still to pay ~${eur(st.stillToPay)}',
-              style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-          if (c.shared)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                  st.paid > 0
-                      ? 'You ${eur(st.mine)} (${_pct(st.mePct)}) · ${c.partner ?? 'Partner'} ${eur(st.partner)} (${_pct(st.partnerPct)})'
-                      : 'Shared with ${c.partner ?? 'partner'} · nothing recorded yet',
-                  style: text.bodySmall),
-            ),
-          if (st.nextDue != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text('Next: ${fmtDate(st.nextDue!)} · usually ${eur(c.monthly)}', style: text.bodySmall),
-            ),
-        ]),
-      ),
-    ),
-  );
+Future<void> addChit(AppCtl c) async {
+  final res = await Navigator.push<Object>(c.context, MaterialPageRoute(builder: (_) => const ChitForm()));
+  if (res is! Chit) return;
+  await c.change(() {
+    c.s.chits.add(res);
+    return '${res.name} added';
+  });
 }
 
-Widget _chip(BuildContext context, String label, {Color? color}) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        border: Border.all(color: color ?? Theme.of(context).colorScheme.outlineVariant),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+Future<void> openChit(AppCtl c, Chit ch) async {
+  final res = await Navigator.push<Object>(
+    c.context,
+    MaterialPageRoute(builder: (_) => ChitDetailPage(chit: ch, onChanged: () => Store.save(c.s))),
+  );
+  if (!c.mounted) return;
+  if (res == 'delete') {
+    await c.change(() {
+      c.s.chits.remove(ch);
+      return '${ch.name} deleted';
+    });
+  } else {
+    c.refresh();
+  }
+}
+
+class ChittiView extends StatelessWidget {
+  const ChittiView({super.key, required this.c});
+  final AppCtl c;
+
+  @override
+  Widget build(BuildContext context) {
+    final b = context.br;
+    final s = c.s;
+    final active = s.chits.where((x) => chitStats(x).monthsLeft > 0).toList();
+    final paidMine = s.chits.fold<double>(0.0, (t, x) => t + chitStats(x).mine);
+    final perMo = active.fold<double>(0.0, (t, x) {
+      final st = chitStats(x);
+      return t + (x.kind == 'auction' ? st.avg : x.monthly) * st.myRatio;
+    });
+    final stillMine = active.fold<double>(0.0, (t, x) => t + chitStats(x).stillToPay * chitStats(x).myRatio);
+    final list = [...s.chits]..sort((a, b) {
+        final da = chitStats(a).monthsLeft == 0 ? 1 : 0;
+        final db = chitStats(b).monthsLeft == 0 ? 1 : 0;
+        return da != db ? da.compareTo(db) : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+    Widget stat(String v, String l, Color? col) => Expanded(
+          child: Column(children: [
+            FittedBox(fit: BoxFit.scaleDown, child: Text(v, style: _tab.copyWith(fontSize: 16, fontWeight: FontWeight.w800, color: col))),
+            Text(l, style: TextStyle(fontSize: 11, color: b.mut)),
+          ]),
+        );
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 110),
+      children: [
+        ScreenTop(
+          title: 'Chitti',
+          sub: '${s.chits.length} chitti · ${active.length} running',
+          actions: [
+            SquareBtn('🎨', tooltip: 'Theme', onTap: () => openThemeSheet(c)),
+            SquareBtn('🔔', tooltip: 'Reminders', onTap: () => openBell(c)),
+          ],
+        ),
+        if (list.isNotEmpty)
+          BoxCard(
+            margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+            child: Row(children: [
+              stat(eur(paidMine), 'you paid', b.paid),
+              stat(eur(stillMine), 'your part left', null),
+              stat(eur(perMo), '/ month', null),
+            ]),
+          ),
+        if (list.isEmpty) ...[
+          const SizedBox(height: 12),
+          const EmptyNote('Tap ＋ Add chitti. Then open it every month and tap Record payment after you pay.'),
+        ],
+        for (final ch in list) chitTile(context, ch, () => openChit(c, ch)),
+        if (list.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('Reminders stay in Payments. Here you write what was actually paid.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, color: b.mut)),
+          ),
+      ],
     );
+  }
+}
+
+/// One chitti: months ring, paid / left bar and the shared split.
+Widget chitTile(BuildContext context, Chit ch, VoidCallback onTap) {
+  final b = context.br;
+  final st = chitStats(ch);
+  final col = secColor(context, 'chit');
+  final auction = ch.kind == 'auction';
+  final done = st.monthsLeft == 0;
+  return BoxCard(
+    margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+    onTap: onTap,
+    child: Row(children: [
+      Donut(
+        parts: [(st.monthsPaid.toDouble(), done ? b.paid : col), (st.monthsLeft.toDouble(), b.c3)],
+        size: 66,
+        stroke: 8,
+        center: '${st.monthsPaid}/${ch.months}',
+        gap: 0,
+      ),
+      const SizedBox(width: 14),
+      Expanded(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Flexible(
+              child: Text(ch.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+            ),
+            const SizedBox(width: 6),
+            Tag(auction ? 'AUCTION' : 'FIXED', color: auction ? b.spent : b.acc),
+            if (done) ...[const SizedBox(width: 4), Tag('DONE', color: b.paid)],
+          ]),
+          Text('${ch.organizer ?? '—'} · ${eur(ch.value)}${ch.received != null ? ' · lifted ✓' : ''}',
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: b.mut)),
+          const SizedBox(height: 8),
+          ProgressBar(value: (st.paid + st.stillToPay) > 0 ? st.paid / (st.paid + st.stillToPay) : 0, color: b.paid, height: 7),
+          const SizedBox(height: 4),
+          Text.rich(TextSpan(children: [
+            TextSpan(text: '${eur(st.paid)} paid', style: TextStyle(color: b.paid, fontWeight: FontWeight.w800)),
+            TextSpan(text: ' · ${eur(st.stillToPay)} left'),
+          ]), style: TextStyle(fontSize: 11.5, color: b.mut)),
+          if (ch.shared) ...[
+            const SizedBox(height: 6),
+            SplitBar(parts: st.paid > 0 ? [(st.mine, b.acc), (st.partner, b.spent)] : [(1.0, b.acc), (1.0, b.spent)], height: 6),
+            const SizedBox(height: 3),
+            Text(
+              st.paid > 0 ? 'You ${st.mePct.round()}% · ${ch.partner ?? 'Partner'} ${st.partnerPct.round()}%' : 'Shared with ${ch.partner ?? 'partner'}',
+              style: TextStyle(fontSize: 11.5, color: b.mut),
+            ),
+          ],
+        ]),
+      ),
+      Icon(Icons.chevron_right, color: b.mut),
+    ]),
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Details page
@@ -243,152 +325,172 @@ class _ChitDetailPageState extends State<ChitDetailPage> {
     }
   }
 
-  Widget _kv(String k, String v, {Color? color, bool bold = false}) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SizedBox(width: 140, child: Text(k, style: Theme.of(context).textTheme.bodySmall)),
-          Expanded(child: Text(v, style: TextStyle(color: color, fontWeight: bold ? FontWeight.w700 : FontWeight.w500))),
+  Widget _box(String title, List<Widget> children, {Widget? action}) => BoxCard(
+        margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(child: Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800))),
+            if (action != null) action,
+          ]),
+          const SizedBox(height: 6),
+          ...children,
         ]),
       );
 
-  Widget _box(String title, List<Widget> children) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 6),
-            ...children,
-          ]),
-        ),
-      );
+  Widget _statBox(String label, String value, {Color? color}) {
+    final b = context.br;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: b.c, borderRadius: BorderRadius.circular(16)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: TextStyle(fontSize: 11, color: b.mut, fontWeight: FontWeight.w600)),
+          FittedBox(fit: BoxFit.scaleDown, child: Text(value, style: _tab.copyWith(fontSize: 17, fontWeight: FontWeight.w800, color: color))),
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final b = context.br;
     final st = chitStats(c);
-    final cs = Theme.of(context).colorScheme;
-    final green = Colors.green.shade600;
-    final text = Theme.of(context).textTheme;
     final partnerName = c.partner ?? 'Partner';
     final pays = c.pays.reversed.toList();
+    final col = secColor(context, 'chit');
     return Scaffold(
       appBar: AppBar(
         title: Text(c.name),
         actions: [IconButton(tooltip: 'Edit chitti', icon: const Icon(Icons.edit_outlined), onPressed: _edit)],
       ),
       floatingActionButton: st.monthsLeft > 0
-          ? FloatingActionButton.extended(
-              onPressed: () => _record(),
-              icon: const Icon(Icons.add),
-              label: const Text('Record payment'),
-            )
+          ? FloatingActionButton.extended(onPressed: () => _record(), icon: const Icon(Icons.add), label: const Text('Record payment'))
           : null,
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+        padding: const EdgeInsets.only(bottom: 110),
         children: [
-          // ---- progress ----
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('PAID TILL TODAY', style: text.labelSmall),
-                Text(eur(st.paid), style: text.headlineMedium?.copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(99),
-                  child: LinearProgressIndicator(
-                    value: c.months > 0 ? min(1.0, st.monthsPaid / c.months) : 0,
-                    minHeight: 10,
-                    backgroundColor: cs.surfaceContainerHighest,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text('${st.monthsPaid} of ${c.months} months paid · ${st.monthsLeft} months left', style: text.bodyMedium),
-                const SizedBox(height: 4),
-                Text('Still to pay about ${eur(st.stillToPay)} · total about ${eur(st.totalEstimate)}', style: text.bodySmall),
-              ]),
-            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: Text('${c.organizer ?? '—'} · ${c.kind == 'auction' ? 'Auction' : 'Fixed'} · since ${monYr(c.start)}',
+                style: TextStyle(color: b.mut, fontSize: 12.5)),
           ),
-
-          // ---- details ----
-          _box('Details', [
-            _kv('Type', c.kind == 'auction' ? 'Auction (amount changes monthly)' : 'Fixed'),
-            _kv('Chit value', eur(c.value)),
-            _kv('Duration', '${c.months} months'),
-            _kv('Usual installment', eur(c.monthly)),
-            _kv('Started', monYr(c.start)),
-            _kv('Last installment', fmtDate(st.lastMonth)),
-            if (st.nextDue != null) _kv('Next installment', fmtDate(st.nextDue!)),
-            if (c.organizer != null) _kv('Organizer', c.organizer!),
-            if (c.kind == 'auction') ...[
-              _kv('Average paid', '${eur(st.avg)} / month'),
-              if (st.saved > 0) _kv('Saved by auctions', eur(st.saved), color: green),
-            ],
-            if (c.note != null) _kv('Note', c.note!),
-          ]),
-
-          // ---- shared ----
+          BoxCard(
+            margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: const EdgeInsets.all(16),
+            child: Row(children: [
+              Donut(
+                parts: [(st.monthsPaid.toDouble(), st.monthsLeft == 0 ? b.paid : col), (st.monthsLeft.toDouble(), b.c3)],
+                size: 104,
+                stroke: 12,
+                gap: 0,
+                center: '${st.monthsPaid}/${c.months}',
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('MONTHS PAID', style: TextStyle(fontSize: 10.5, letterSpacing: 0.8, fontWeight: FontWeight.w800, color: b.mut)),
+                  Text.rich(TextSpan(children: [
+                    TextSpan(text: '${st.monthsPaid} ', style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+                    TextSpan(text: 'of ${c.months}', style: TextStyle(fontSize: 14, color: b.mut)),
+                  ])),
+                  Text('${st.monthsLeft} months left · chit value ${eur(c.value)}', style: TextStyle(fontSize: 12, color: b.mut)),
+                  if (st.nextDue != null) Text('Next: ${fmtDate(st.nextDue!)}', style: TextStyle(fontSize: 12, color: b.mut)),
+                ]),
+              ),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Column(children: [
+              Row(children: [
+                _statBox('Total paid', eur(st.paid)),
+                const SizedBox(width: 8),
+                _statBox('Still to pay (est.)', eur(st.stillToPay), color: b.pend),
+              ]),
+              const SizedBox(height: 8),
+              Row(children: [
+                _statBox(c.kind == 'auction' ? 'Average / month' : 'Monthly', eur(c.kind == 'auction' ? st.avg : c.monthly)),
+                const SizedBox(width: 8),
+                _statBox('Your part left', eur(st.stillToPay * st.myRatio)),
+              ]),
+            ]),
+          ),
           if (c.shared)
             _box('Shared with $partnerName', [
-              _kv('You paid', st.paid > 0 ? '${eur(st.mine)} (${_pct(st.mePct)})' : eur(0), bold: true),
-              _kv('$partnerName paid', st.paid > 0 ? '${eur(st.partner)} (${_pct(st.partnerPct)})' : eur(0), bold: true),
-              Text('The % is worked out from what each of you actually paid, updated with every payment.',
-                  style: text.bodySmall),
+              SplitBar(parts: st.paid > 0 ? [(st.mine, b.acc), (st.partner, b.spent)] : [(1.0, b.acc), (1.0, b.spent)], height: 12),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                  child: Text.rich(TextSpan(children: [
+                    TextSpan(text: '● ', style: TextStyle(color: b.acc)),
+                    const TextSpan(text: 'You '),
+                    TextSpan(text: eur(st.mine), style: const TextStyle(fontWeight: FontWeight.w800)),
+                    TextSpan(text: ' · ${_pct(st.mePct)}'),
+                  ]), style: const TextStyle(fontSize: 12.5)),
+                ),
+                Text.rich(TextSpan(children: [
+                  TextSpan(text: '● ', style: TextStyle(color: b.spent)),
+                  TextSpan(text: '$partnerName '),
+                  TextSpan(text: eur(st.partner), style: const TextStyle(fontWeight: FontWeight.w800)),
+                  TextSpan(text: ' · ${_pct(st.partnerPct)}'),
+                ]), style: const TextStyle(fontSize: 12.5)),
+              ]),
+              const SizedBox(height: 6),
+              Text('% is worked out from what each of you actually paid.', style: TextStyle(fontSize: 11.5, color: b.mut)),
             ]),
-
-          // ---- lifted ----
-          _box('Lifted / received', [
-            if (c.received == null) ...[
-              Text('Not lifted yet. When you take the chit, record the month and the amount you received.', style: text.bodySmall),
-            ] else ...[
-              _kv('Lifted in', monYr(c.liftedOn!)),
-              _kv('Received', eur(c.received!), bold: true),
-              if (c.shared)
-                _kv('Your part', '${eur(c.received! * st.myRatio)} · $partnerName ${eur(c.received! * (1 - st.myRatio))}  (by what you each paid)'),
-              _kv('So far', _gainText(st.profitSoFar!), color: st.profitSoFar! >= 0 ? green : cs.error),
-              _kv('At the end (est.)', _gainText(st.profitEnd!), color: st.profitEnd! >= 0 ? green : cs.error),
+          _box(
+            'Lift',
+            [
+              if (c.received == null)
+                Text('Not lifted yet. When you take the chit, record the month and the amount.', style: TextStyle(fontSize: 12.5, color: b.mut))
+              else ...[
+                Text(eur(c.received!), style: _tab.copyWith(fontSize: 20, fontWeight: FontWeight.w800, color: b.paid)),
+                Text('received ${monYr(c.liftedOn!)}${c.shared ? ' · your part ≈ ${eur(c.received! * st.myRatio)}' : ''}',
+                    style: TextStyle(fontSize: 12, color: b.mut)),
+                if (st.profitSoFar != null) KV('So far', _gainText(st.profitSoFar!), color: st.profitSoFar! >= 0 ? b.paid : b.bad),
+                if (st.profitEnd != null) KV('At the end (est.)', _gainText(st.profitEnd!), color: st.profitEnd! >= 0 ? b.paid : b.bad),
+              ],
             ],
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: _lift,
-                icon: Icon(c.received == null ? Icons.savings_outlined : Icons.edit_outlined),
-                label: Text(c.received == null ? 'Record lift' : 'Change lift'),
-              ),
-            ),
-          ]),
-
-          // ---- history ----
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
-            child: Text('Payment history', style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+            action: TextButton(onPressed: _lift, child: Text(c.received == null ? '＋ Record lift' : 'Edit')),
           ),
+          _box('Details', [
+            KV('Type', c.kind == 'auction' ? 'Auction (amount changes)' : 'Fixed'),
+            KV('Chit value', eur(c.value)),
+            KV('Duration', '${c.months} months'),
+            KV('Usual installment', eur(c.monthly)),
+            KV('Last installment', fmtDate(st.lastMonth)),
+            if (c.kind == 'auction' && st.saved > 0) KV('Saved by auctions', eur(st.saved), color: b.paid),
+            if (c.note != null) KV('Note', c.note!),
+          ]),
+          GroupTitle('🧾 Payment history', count: st.monthsPaid, trailing: eur(st.paid)),
           if (pays.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Text('No payments yet. Tap Record payment after you pay each month.', style: text.bodyMedium),
-            ),
-          for (final p in pays) _payTile(p, partnerName),
+            const EmptyNote('No payments yet. Tap Record payment after you pay each month.')
+          else
+            RowsCard(children: [
+              for (final p in pays)
+                InkWell(
+                  onTap: () => _record(p),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 4, 10),
+                    child: Row(children: [
+                      SizedBox(
+                        width: 78,
+                        child: Text(p.count > 1 ? '${p.count} months' : DateFormat('MMM yy').format(parseD(p.date)),
+                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: b.mut)),
+                      ),
+                      Expanded(
+                        child: Text(
+                          [if (c.shared) 'you ${eur(p.mine)} · $partnerName ${eur(p.partner)}', if (p.note != null) p.note!].join('\n'),
+                          style: TextStyle(fontSize: 11.5, color: b.mut),
+                        ),
+                      ),
+                      Text(eur(p.total), style: _tab.copyWith(fontWeight: FontWeight.w800)),
+                      IconButton(tooltip: 'Delete', icon: Icon(Icons.delete_outline, size: 19, color: b.mut), onPressed: () => _deletePay(p)),
+                    ]),
+                  ),
+                ),
+            ]),
         ],
-      ),
-    );
-  }
-
-  Widget _payTile(ChitPay p, String partnerName) {
-    final lines = [
-      if (p.count > 1) 'until ${fmtDate(p.date)}',
-      if (c.shared) 'You ${eur(p.mine)} · $partnerName ${eur(p.partner)}',
-      if (p.note != null) p.note!,
-    ];
-    return Card(
-      child: ListTile(
-        onTap: () => _record(p),
-        title: Text(p.count > 1 ? 'Earlier payments · ${p.count} months' : fmtDate(p.date)),
-        subtitle: lines.isEmpty ? null : Text(lines.join('\n')),
-        isThreeLine: lines.length >= 2,
-        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text(eur(p.total), style: _tab.copyWith(fontWeight: FontWeight.w600)),
-          IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline, size: 20), onPressed: () => _deletePay(p)),
-        ]),
       ),
     );
   }

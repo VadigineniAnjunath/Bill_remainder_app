@@ -1,10 +1,9 @@
-// Excel report: months, payments, spending, upcoming.
+// Excel report: months, payments, spending, upcoming, next 12 months, chitti, debts, wishlist.
 
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:excel/excel.dart';
 import 'package:intl/intl.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'chitti.dart';
@@ -31,8 +30,11 @@ List<int> buildReport(AppState s) {
   final payments = x['Payments'];
   final spending = x['Spending'];
   final upcoming = x['Upcoming'];
+  final next12 = x['Next 12 months'];
   final chitSum = x['Chitti'];
   final chitPays = x['Chitti payments'];
+  final debtSheet = x['Debts'];
+  final wishSheet = x['Wishlist'];
 
   // savings done (insurance etc.), from each item's saving history
   final saves = <(Bill, SaveLogEntry)>[
@@ -174,18 +176,67 @@ List<int> buildReport(AppState s) {
     }
   }
 
+  // ---- Next 12 months, by section ----
+  final rows12 = summaryRows(s);
+  final keys = <String>[
+    for (final sec in s.sections)
+      if (rows12.any((r) => (r.by[sec.key] ?? 0) > 0.005)) sec.key,
+    for (final r in rows12)
+      for (final k in r.by.keys)
+        if (!s.sections.any((sec) => sec.key == k) && (r.by[k] ?? 0) > 0.005) k,
+  ].toSet().toList();
+  _header(next12, ['Month', 'From – to', 'Salary', for (final k in keys) typeLabel[k] ?? k, 'Total payments', 'Free', 'Changes']);
+  for (final r in rows12) {
+    next12.appendRow([
+      _t(DateFormat('MMM yyyy').format(DateTime.parse('${r.month}-01'))),
+      _t(r.range),
+      _m(s.salary),
+      for (final k in keys) _m(r.by[k] ?? 0),
+      _m(r.out),
+      _m(s.salary - r.out),
+      _t(r.ends.join('; ')),
+    ]);
+  }
+
+  // ---- Debts ----
+  _header(debtSheet, ['Person', 'Direction', 'Full amount', 'Paid back', 'Left', 'Due', 'Note']);
+  for (final d in s.debts) {
+    debtSheet.appendRow([
+      _t(d.name),
+      _t(d.dir == 'owe' ? 'I owe' : 'Owes me'),
+      _m(d.total),
+      _m(d.total - d.amt),
+      _m(d.amt),
+      _t(d.due == null ? '' : fmtDate(d.due!)),
+      _t(d.note ?? ''),
+    ]);
+  }
+
+  // ---- Wishlist ----
+  _header(wishSheet, ['Wish', 'Price', 'Priority', 'How', 'Suggestion', 'Why']);
+  for (final p in planWishes(s)) {
+    wishSheet.appendRow([
+      _t('${p.w.emoji ?? ''} ${p.w.name}'.trim()),
+      _m(p.w.price),
+      _t(p.w.prio == 'must' ? 'Must have' : 'Nice to have'),
+      _t(p.w.mode == 'emi' ? 'EMI ${eur(p.w.emiAmt ?? 0)} × ${p.w.emiMonths}' : 'Pay at once'),
+      _t(p.text),
+      _t(p.detail),
+    ]);
+  }
+
   x.setDefaultSheet('Months');
   return x.encode()!;
 }
 
-/// Builds the report and opens the phone's share sheet (save to Files / Drive, WhatsApp, email …).
+/// Builds the report and opens the share menu (save to Files / Drive, WhatsApp, email …).
+/// Works on the phone and in the browser (iPhone users of the web app).
 Future<void> shareReport(AppState s) async {
-  final bytes = buildReport(s);
-  final dir = await getTemporaryDirectory();
-  final f = File('${dir.path}/BillRadar_${todayS()}.xlsx');
-  await f.writeAsBytes(bytes, flush: true);
+  final bytes = Uint8List.fromList(buildReport(s));
+  final name = 'BillRadar_${todayS()}.xlsx';
   await SharePlus.instance.share(ShareParams(
-    files: [XFile(f.path, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')],
+    files: [XFile.fromData(bytes, name: name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')],
+    fileNameOverrides: [name],
     subject: 'Bill Radar report ${todayS()}',
   ));
 }
